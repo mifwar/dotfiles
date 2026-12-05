@@ -187,6 +187,11 @@ ZSH
             "$HOME/Library/Application Support/com.mitchellh.ghostty/config"
     fi
 
+    # Rex
+    if [[ -f "$DOTFILES_DIR/rex/init.lua" ]]; then
+        create_symlink "$DOTFILES_DIR/rex/init.lua" "$HOME/.config/rex/init.lua"
+    fi
+
     # Pi coding agent. Credentials stay in the private pass store (github.com/mifwar/pwdvault);
     # models.json only carries `!pass show <entry>` pointers, so it's safe to version here.
     if [[ -f "$DOTFILES_DIR/pi/keybindings.json" ]]; then
