@@ -19,5 +19,9 @@ brew "pass"
 # Utilities
 brew "pngpaste"
 
+# Applications
+# Rex: arm64-only, macOS 15+; self-updates via Sparkle (brew won't upgrade it)
+cask "rex-app"
+
 # Fonts
 cask "font-fira-code-nerd-font"
