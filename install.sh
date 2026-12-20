@@ -217,6 +217,20 @@ ZSH
     if [[ -f "$DOTFILES_DIR/codex/hooks.json" ]]; then
         create_symlink "$DOTFILES_DIR/codex/hooks.json" "$HOME/.codex/hooks.json"
     fi
+
+    # T3 Code Neovim themes (copied as regular files — T3 Code's theme scanner skips symlinks)
+    # and keybindings (run t3code/sync-frontend.sh for the custom frontend build)
+    if [[ -d "$DOTFILES_DIR/t3code/themes" ]]; then
+        mkdir -p "$HOME/.t3/userdata/themes"
+        for theme_file in "$DOTFILES_DIR"/t3code/themes/neovim*; do
+            [[ -e "$theme_file" ]] || continue
+            rm -f "$HOME/.t3/userdata/themes/$(basename "$theme_file")"
+            cp -f "$theme_file" "$HOME/.t3/userdata/themes/$(basename "$theme_file")"
+        done
+    fi
+    if [[ -f "$DOTFILES_DIR/t3code/keybindings.json" ]]; then
+        create_symlink "$DOTFILES_DIR/t3code/keybindings.json" "$HOME/.t3/userdata/keybindings.json"
+    fi
 }
 
 # Install repository-managed helper commands into ~/.local/bin. Build the `tc`

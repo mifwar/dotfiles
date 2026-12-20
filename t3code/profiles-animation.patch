@@ -1,0 +1,108 @@
+diff --git a/apps/web/src/components/sidebar/SidebarProfileBar.tsx b/apps/web/src/components/sidebar/SidebarProfileBar.tsx
+index 230ee7956f..5bf51dde90 100644
+--- a/apps/web/src/components/sidebar/SidebarProfileBar.tsx
++++ b/apps/web/src/components/sidebar/SidebarProfileBar.tsx
+@@ -33,15 +33,17 @@ const SWIPE_IDLE_MS = 180;
+ const HUD_VISIBLE_MS = 550;
+ const HUD_FADE_MS = 200;
+ 
+-// Stack motion: the list follows the fingers a little, then the next profile's list slides in
+-// from the other side, growing as if dealt from a stack. Transforms only, no React renders.
+-const DRAG_MAX_OFFSET = 18;
+-const DRAG_MIN_SCALE = 0.985;
+-const DEAL_OFFSET = 28;
+-const DEAL_SCALE = 0.96;
+-const DEAL_MS = 260;
++// Horizontal slide motion: the list follows a trackpad swipe, then the next profile's list
++// slides in along translateX according to the profile's linear position and distance jumped.
++const DRAG_MAX_OFFSET = 24;
++const SLIDE_BASE_OFFSET_PCT = 55;
++const SLIDE_STEP_OFFSET_PCT = 22.5;
++const SLIDE_MAX_OFFSET_PCT = 100;
++const SLIDE_BASE_MS = 220;
++const SLIDE_STEP_MS = 35;
++const SLIDE_MAX_MS = 290;
+ const SETTLE_MS = 160;
+-const STACK_EASING = "cubic-bezier(0.2, 0.8, 0.2, 1)";
++const SLIDE_EASING = "cubic-bezier(0.22, 1, 0.36, 1)";
+ 
+ function prefersReducedMotion() {
+   return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+@@ -58,8 +60,7 @@ function sidebarListOf(root: HTMLElement | null) {
+ /** Moves the list with the swipe: `progress` runs from -1 to 1 toward a switch. */
+ function dragList(list: HTMLElement, progress: number) {
+   const clamped = Math.max(-1, Math.min(1, progress));
+-  const scale = 1 - (1 - DRAG_MIN_SCALE) * Math.abs(clamped);
+-  list.style.transform = `translateX(${-clamped * DRAG_MAX_OFFSET}px) scale(${scale})`;
++  list.style.transform = `translateX(${-clamped * DRAG_MAX_OFFSET}px)`;
+   list.style.opacity = String(1 - 0.2 * Math.abs(clamped));
+ }
+ 
+@@ -69,26 +70,35 @@ function settleList(list: HTMLElement) {
+   const from = { transform: list.style.transform, opacity: list.style.opacity };
+   list.style.transform = "";
+   list.style.opacity = "";
+-  list.animate([from, { transform: "none", opacity: 1 }], {
++  list.animate([from, { transform: "translateX(0%)", opacity: 1 }], {
+     duration: SETTLE_MS,
+-    easing: STACK_EASING,
++    easing: SLIDE_EASING,
+   });
+ }
+ 
+-/** Slides the new profile's list in from the side the swipe came from. */
+-function dealList(list: HTMLElement, direction: 1 | -1) {
++/** Slides the new profile's list in horizontally according to direction and steps jumped. */
++function dealList(list: HTMLElement, direction: 1 | -1, distance = 1) {
++  for (const animation of list.getAnimations()) {
++    animation.cancel();
++  }
+   list.style.transform = "";
+   list.style.opacity = "";
+   if (prefersReducedMotion()) return;
++  const steps = Math.max(1, distance);
++  const offsetPct = Math.min(
++    SLIDE_MAX_OFFSET_PCT,
++    SLIDE_BASE_OFFSET_PCT + (steps - 1) * SLIDE_STEP_OFFSET_PCT,
++  );
++  const duration = Math.min(SLIDE_MAX_MS, SLIDE_BASE_MS + (steps - 1) * SLIDE_STEP_MS);
+   list.animate(
+     [
+       {
+-        transform: `translateX(${direction * DEAL_OFFSET}px) scale(${DEAL_SCALE})`,
+-        opacity: 0.35,
++        transform: `translateX(${direction * offsetPct}%)`,
++        opacity: 0.45,
+       },
+-      { transform: "none", opacity: 1 },
++      { transform: "translateX(0%)", opacity: 1 },
+     ],
+-    { duration: DEAL_MS, easing: STACK_EASING },
++    { duration, easing: SLIDE_EASING },
+   );
+ }
+ 
+@@ -223,16 +233,21 @@ export function SidebarProfileBar({
+   const profileIndex = (id: string | null) =>
+     id === null ? 0 : profiles.findIndex((profile) => profile.id === id) + 1;
+ 
+-  // Clicks deal from the side of the chip picked; swipes pass the swipe's direction.
++  // Clicks slide strictly by linear profile position (and distance jumped); swipes pass their direction.
+   const switchTo = (profile: SidebarProfile | null, direction?: 1 | -1) => {
+     const id = profile?.id ?? null;
+     if (id === activeProfileId) return;
++    const fromIndex = profileIndex(activeProfileId);
++    const toIndex = profileIndex(id);
++    const delta = toIndex - fromIndex;
+     setActiveProfileId(id);
+     onSetProjectScopeKeys(profile?.projectKeys ?? []);
+     showHud(profile);
+     const list = sidebarListOf(rootRef.current);
+     if (list) {
+-      dealList(list, direction ?? (profileIndex(id) > profileIndex(activeProfileId) ? 1 : -1));
++      const slideDirection = direction ?? (delta >= 0 ? 1 : -1);
++      const distance = direction !== undefined ? 1 : Math.max(1, Math.abs(delta));
++      dealList(list, slideDirection, distance);
+     }
+   };
+ 

@@ -1,0 +1,2074 @@
+diff --git a/apps/web/src/components/AppSidebarLayout.tsx b/apps/web/src/components/AppSidebarLayout.tsx
+index a1431069fb..8b72ecfec9 100644
+--- a/apps/web/src/components/AppSidebarLayout.tsx
++++ b/apps/web/src/components/AppSidebarLayout.tsx
+@@ -11,6 +11,7 @@ import {
+ import { useLocation, useMatches, useRouter, type AnyRouter } from "@tanstack/react-router";
+ 
+ import { moveWorkspaceFocus, workspaceAreaProps } from "../lib/workspaceFocus";
++import { startVimPaneNavigation } from "../lib/vimPaneNavigation";
+ import { isCommandPaletteOpen } from "../commandPaletteBus";
+ import { isElectron } from "../env";
+ import {
+@@ -307,6 +308,7 @@ function registerAppShellCommands(router: AnyRouter, shellElement: Element): ()
+     registerThreadUndoCommands(router, readSidebarVisible),
+     registerNavigationHistoryCommands(router),
+     registerWorkspaceFocusCommands(router),
++    startVimPaneNavigation(document),
+     registerPullRequestsEscapeCommand(router),
+     registerMenuAction("open-settings", () => {
+       if (!/^\/settings(\/|$)/.test(router.state.location.pathname))
+diff --git a/apps/web/src/components/ChatView.tsx b/apps/web/src/components/ChatView.tsx
+index 07fdf0d4be..331cd2419c 100644
+--- a/apps/web/src/components/ChatView.tsx
++++ b/apps/web/src/components/ChatView.tsx
+@@ -399,6 +399,7 @@ import {
+ } from "./chat/PanelLayoutControls";
+ import type { ExpandedImagePreview } from "./chat/ExpandedImagePreview";
+ import { ThreadDetailsPanel } from "./chat/ThreadDetailsPanel";
++import { deriveThreadTurnSpeed } from "./chat/threadDetailsSpeed.logic";
+ import { NoActiveThreadState } from "./NoActiveThreadState";
+ import {
+   offersWorkspaceModes,
+@@ -1887,6 +1888,7 @@ export default function ChatView(props: ChatViewProps) {
+     activeThreadLiveTokenUsage,
+     activeProviderThread,
+   );
++  const activeThreadTurnSpeed = serverProjection ? deriveThreadTurnSpeed(serverProjection) : null;
+   const pendingBackgroundTasks = deriveThreadPendingBackgroundTasks(
+     serverProjection,
+     serverThreadShell,
+@@ -4843,6 +4845,7 @@ export default function ChatView(props: ChatViewProps) {
+                     sources: serverConfig?.usageLimitSources ?? EMPTY_USAGE_LIMIT_SOURCES,
+                     contextWindow: activeContextWindow,
+                   }}
++                  speed={activeThreadTurnSpeed}
+                   taskList={detailsTaskList}
+                 />
+ 
+diff --git a/apps/web/src/components/ComposerPromptEditorTiptap.tsx b/apps/web/src/components/ComposerPromptEditorTiptap.tsx
+index 3a810552cb..9a65defa4d 100644
+--- a/apps/web/src/components/ComposerPromptEditorTiptap.tsx
++++ b/apps/web/src/components/ComposerPromptEditorTiptap.tsx
+@@ -77,6 +77,7 @@ import {
+   pastedPathQueryLength,
+ } from "~/composer-logic";
+ import { useStableCallback } from "~/hooks/useStableCallback";
++import { ComposerVimExtension } from "~/composer-vim";
+ import { preserveReadingPosition } from "~/lib/preserveReadingPosition";
+ import {
+   caretLineDirection,
+@@ -1274,6 +1275,7 @@ function createComposerExtensions(richText: boolean) {
+     ComposerContextReferenceExtension,
+     ComposerChipSelectionExtension,
+     ComposerImeSelectAll,
++    ComposerVimExtension,
+     ...(richText
+       ? [
+           ComposerMarkdownSourceExtension,
+diff --git a/apps/web/src/components/chat/ChatComposer.tsx b/apps/web/src/components/chat/ChatComposer.tsx
+index 834b54424b..99b810f1bf 100644
+--- a/apps/web/src/components/chat/ChatComposer.tsx
++++ b/apps/web/src/components/chat/ChatComposer.tsx
+@@ -295,6 +295,7 @@ import {
+   type ExpandedImagePreview,
+ } from "./ExpandedImagePreview";
+ import { cn, isMacPlatform, randomUUID } from "~/lib/utils";
++import { VimStatusLine } from "./VimStatusLine";
+ import {
+   getComposerPromptLengthValidationMessage,
+   getComposerSubmissionValidationMessage,
+@@ -5395,6 +5396,13 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
+           </div>
+         </div>
+       </div>
++      <VimStatusLine
++        branch={activeThread?.branch}
++        projectName={projectName}
++        model={selectedModel}
++        runtimeMode={runtimeMode}
++        phase={phase}
++      />
+     </form>
+   );
+   return (
+diff --git a/apps/web/src/components/chat/ThreadDetailsPanel.browser.test.tsx b/apps/web/src/components/chat/ThreadDetailsPanel.browser.test.tsx
+index 4828176708..ecd95b1ce9 100644
+--- a/apps/web/src/components/chat/ThreadDetailsPanel.browser.test.tsx
++++ b/apps/web/src/components/chat/ThreadDetailsPanel.browser.test.tsx
+@@ -367,6 +367,7 @@ function Panel({
+           onUpdateProjectScript={scriptResult}
+           onDeleteProjectScript={scriptResult}
+           usage={{} as never}
++          speed={null}
+           taskList={null}
+         />
+       </ChatCanvasContext>
+diff --git a/apps/web/src/components/chat/ThreadDetailsPanel.tsx b/apps/web/src/components/chat/ThreadDetailsPanel.tsx
+index d26e4a1bc0..4c3ecefa73 100644
+--- a/apps/web/src/components/chat/ThreadDetailsPanel.tsx
++++ b/apps/web/src/components/chat/ThreadDetailsPanel.tsx
+@@ -21,6 +21,8 @@ import { useState, type ComponentProps, type ReactNode } from "react";
+ import { ThreadDetailsCard } from "./ThreadDetailsCard";
+ import { OpenInPicker } from "./OpenInPicker";
+ import { ThreadDetailsMachineLoad } from "./ThreadDetailsMachineLoad";
++import { ThreadDetailsSpeed } from "./ThreadDetailsSpeed";
++import type { ThreadTurnSpeed } from "./threadDetailsSpeed.logic";
+ import { ThreadAutomationsPanel } from "./ThreadAutomationsPanel";
+ import { ThreadRelationshipsPanel } from "./ThreadRelationshipsControl";
+ import { ThreadRepositorySections } from "./ThreadRepositorySections";
+@@ -103,6 +105,7 @@ interface ThreadDetailsPanelProps extends Pick<
+   onUpdateProjectScript: ComponentProps<typeof ProjectScriptsControl>["onUpdateScript"];
+   onDeleteProjectScript: (scriptId: string) => Promise<ProjectScriptActionResult>;
+   usage: ThreadDetailsUsageInput;
++  speed: ThreadTurnSpeed | null;
+   taskList: TaskListPlan | null;
+ }
+ 
+@@ -353,6 +356,10 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
+             visible.context && props.usage.contextWindow ? (
+               <ThreadDetailsContext usage={props.usage.contextWindow} />
+             ) : null,
++          speed:
++            visible.speed && props.speed !== null ? (
++              <ThreadDetailsSpeed speed={props.speed} />
++            ) : null,
+           machineLoad: visible.machineLoad ? (
+             <ThreadDetailsMachineLoad environmentId={props.environmentId} />
+           ) : null,
+diff --git a/apps/web/src/components/chat/ThreadDetailsSpeed.tsx b/apps/web/src/components/chat/ThreadDetailsSpeed.tsx
+new file mode 100644
+index 0000000000..55b28c10ae
+--- /dev/null
++++ b/apps/web/src/components/chat/ThreadDetailsSpeed.tsx
+@@ -0,0 +1,51 @@
++import { useGT, useLocale } from "gt-react";
++
++import { useFormattingLocale } from "../../i18n/I18nProvider";
++import { ThreadDetailsSection } from "./ThreadDetailsSection";
++import { UsageRow } from "./ThreadDetailsUsage";
++import type { ThreadTurnSpeed } from "./threadDetailsSpeed.logic";
++
++/** Output tokens per second of the thread's last finished turn, reasoning included. */
++export function ThreadDetailsSpeed({ speed }: { readonly speed: ThreadTurnSpeed | null }) {
++  const gt = useGT();
++  const locale = useLocale();
++  const formattingLocale = useFormattingLocale();
++  if (speed === null) return null;
++  const durationMs = speed.completedAtMs - speed.startedAtMs;
++  if (durationMs <= 0) return null;
++  const rate = Math.round(speed.outputTokens / (durationMs / 1000));
++  const tokens = speed.outputTokens.toLocaleString(locale);
++  const seconds = new Intl.NumberFormat(formattingLocale, {
++    minimumFractionDigits: 1,
++    maximumFractionDigits: 1,
++  }).format(durationMs / 1000);
++  const headline = gt`Last turn`;
++  const detail = gt`${{ tokens }} output tokens in ${{ seconds }}s`;
++  return (
++    <ThreadDetailsSection
++      headingId="thread-details-speed-heading"
++      title={gt`Token speed`}
++      showHeading={false}
++      data-thread-details-compact-rows
++    >
++      <div className="grid grid-cols-[auto_minmax(3rem,1fr)_auto] gap-x-3 text-xs">
++        <UsageRow
++          label={gt({ context: "thread details speed row label" })`Speed`}
++          fill={null}
++          tone={null}
++          value={gt`${{ rate }} tok/s`}
++          description={[headline, detail]}
++          tooltip={
++            <>
++              <span className="text-foreground">{headline}</span>
++              <span className="text-muted-foreground">{detail}</span>
++              {speed.model !== null ? (
++                <span className="text-muted-foreground">{speed.model}</span>
++              ) : null}
++            </>
++          }
++        />
++      </div>
++    </ThreadDetailsSection>
++  );
++}
+diff --git a/apps/web/src/components/chat/VimStatusLine.tsx b/apps/web/src/components/chat/VimStatusLine.tsx
+new file mode 100644
+index 0000000000..ddc1a4dd10
+--- /dev/null
++++ b/apps/web/src/components/chat/VimStatusLine.tsx
+@@ -0,0 +1,74 @@
++import { GitBranchIcon } from "lucide-react";
++
++import { toggleVimEnabled, useVimEnabled, useVimMode } from "~/composer-vim";
++import { cn } from "~/lib/utils";
++import type { SessionPhase } from "~/types";
++
++const MODE_LABEL = { normal: "NORMAL", insert: "INSERT", visual: "VISUAL" } as const;
++
++const MODE_CLASS = {
++  normal: "bg-primary text-primary-foreground",
++  insert: "bg-success text-primary-foreground",
++  visual: "bg-warning text-primary-foreground",
++} as const;
++
++/** A lualine-style status line under the composer: mode, branch, project, model and state. */
++export function VimStatusLine(props: {
++  branch: string | null | undefined;
++  projectName: string | undefined;
++  model: string;
++  runtimeMode: string;
++  phase: SessionPhase;
++}) {
++  const vimEnabled = useVimEnabled();
++  const mode = useVimMode();
++  return (
++    <div
++      data-vim-statusline="true"
++      data-vim-mode={vimEnabled ? mode : "off"}
++      className="mt-1.5 flex h-5 min-w-0 items-stretch overflow-hidden font-mono text-2xs leading-5 text-muted-foreground"
++    >
++      <button
++        type="button"
++        data-vim-statusline-mode
++        aria-pressed={vimEnabled}
++        title={vimEnabled ? "Vim mode on — click to disable" : "Vim mode off — click to enable"}
++        onMouseDown={(event) => event.preventDefault()}
++        onClick={toggleVimEnabled}
++        className={cn(
++          "shrink-0 cursor-pointer border-0 px-2 font-bold transition-opacity hover:opacity-90",
++          vimEnabled ? MODE_CLASS[mode] : "bg-muted text-muted-foreground opacity-55",
++        )}
++      >
++        {vimEnabled ? MODE_LABEL[mode] : "VIM OFF"}
++      </button>
++      {props.branch ? (
++        <span data-vim-statusline-section className="flex min-w-0 items-center gap-1 px-2">
++          <GitBranchIcon className="size-3 shrink-0" />
++          <span className="truncate">{props.branch}</span>
++        </span>
++      ) : null}
++      {props.projectName ? (
++        <span data-vim-statusline-section className="min-w-0 truncate px-2">
++          {props.projectName}
++        </span>
++      ) : null}
++      <span className="flex-1" />
++      <span data-vim-statusline-section className="min-w-0 truncate px-2">
++        {props.model}
++      </span>
++      <span data-vim-statusline-section className="shrink-0 px-2">
++        {props.runtimeMode}
++      </span>
++      <span
++        data-vim-statusline-phase={props.phase}
++        className={cn(
++          "shrink-0 px-2",
++          props.phase === "running" ? "text-warning" : props.phase === "ready" ? "" : "text-error",
++        )}
++      >
++        {props.phase}
++      </span>
++    </div>
++  );
++}
+diff --git a/apps/web/src/components/chat/threadDetailsItems.test.ts b/apps/web/src/components/chat/threadDetailsItems.test.ts
+index e22a2f0fff..9bc742b4f5 100644
+--- a/apps/web/src/components/chat/threadDetailsItems.test.ts
++++ b/apps/web/src/components/chat/threadDetailsItems.test.ts
+@@ -63,6 +63,7 @@ describe("thread details items", () => {
+       "tasks",
+       "usage",
+       "context",
++      "speed",
+       "machineLoad",
+       "environment",
+       "workspace",
+diff --git a/apps/web/src/components/chat/threadDetailsItems.ts b/apps/web/src/components/chat/threadDetailsItems.ts
+index 89aab9d5ce..2ddf7db592 100644
+--- a/apps/web/src/components/chat/threadDetailsItems.ts
++++ b/apps/web/src/components/chat/threadDetailsItems.ts
+@@ -31,6 +31,7 @@ export const THREAD_DETAILS_ITEMS = [
+   { id: "tasks", label: msg("Agent tasks"), defaultVisible: false },
+   { id: "usage", label: msg("Usage limits"), defaultVisible: false },
+   { id: "context", label: msg("Context window"), defaultVisible: false },
++  { id: "speed", label: msg("Token speed"), defaultVisible: true },
+   {
+     id: "machineLoad",
+     label: msg({ context: "thread details item: CPU, memory and disk use" })`Machine load`,
+@@ -108,6 +109,7 @@ export const THREAD_DETAILS_BLOCKS = [
+   { id: "tasks", group: null, label: msg("Agent tasks") },
+   { id: "usage", group: null, label: msg("Usage limits") },
+   { id: "context", group: null, label: msg("Context window") },
++  { id: "speed", group: null, label: msg("Token speed") },
+   {
+     id: "machineLoad",
+     group: null,
+diff --git a/apps/web/src/components/chat/threadDetailsSpeed.logic.test.ts b/apps/web/src/components/chat/threadDetailsSpeed.logic.test.ts
+new file mode 100644
+index 0000000000..835c4d04b2
+--- /dev/null
++++ b/apps/web/src/components/chat/threadDetailsSpeed.logic.test.ts
+@@ -0,0 +1,123 @@
++import * as DateTime from "effect/DateTime";
++import { describe, expect, it } from "vite-plus/test";
++
++import { deriveThreadTurnSpeed } from "./threadDetailsSpeed.logic";
++
++const turn = (overrides: Record<string, unknown>) =>
++  ({
++    id: "turn",
++    providerThreadId: "provider-thread",
++    runAttemptId: null,
++    ordinal: 1,
++    status: "completed",
++    startedAt: DateTime.makeUnsafe("2026-12-17T10:00:00.000Z"),
++    completedAt: DateTime.makeUnsafe("2026-12-17T10:00:10.000Z"),
++    ...overrides,
++  }) as never;
++
++const projection = (turns: ReadonlyArray<unknown>, extra: Record<string, unknown> = {}) =>
++  ({
++    thread: { activeProviderThreadId: "provider-thread" },
++    runs: [],
++    attempts: [],
++    providerTurns: turns,
++    ...extra,
++  }) as never;
++
++describe("deriveThreadTurnSpeed", () => {
++  it("totals the turn's output tokens, reasoning included, over its wall time", () => {
++    expect(
++      deriveThreadTurnSpeed(
++        projection([
++          turn({
++            tokenUsage: { usedTokens: 1, outputTokens: 458, reasoningOutputTokens: 489 },
++            turnTokenUsage: { outputTokens: 947, reasoningTokens: 489 },
++            model: "opencode-go/deepseek-v4.1-flash-fast",
++          }),
++        ]),
++      ),
++    ).toEqual({
++      outputTokens: 947,
++      startedAtMs: Date.parse("2026-12-17T10:00:00.000Z"),
++      completedAtMs: Date.parse("2026-12-17T10:00:10.000Z"),
++      model: "opencode-go/deepseek-v4.1-flash-fast",
++    });
++  });
++
++  it("keeps the last finished turn while a newer turn runs, and falls back to tokenUsage only without a turn total", () => {
++    expect(
++      deriveThreadTurnSpeed(
++        projection([
++          turn({
++            id: "older",
++            tokenUsage: { usedTokens: 1, outputTokens: 100 },
++            turnTokenUsage: { outputTokens: 300 },
++          }),
++          turn({
++            id: "running",
++            ordinal: 2,
++            status: "running",
++            completedAt: null,
++            tokenUsage: { usedTokens: 1, outputTokens: 5 },
++          }),
++        ]),
++      ),
++    ).toMatchObject({ outputTokens: 300 });
++    expect(
++      deriveThreadTurnSpeed(
++        projection([
++          turn({
++            id: "no-turn-total",
++            tokenUsage: { usedTokens: 1, outputTokens: 250 },
++          }),
++        ]),
++      ),
++    ).toMatchObject({ outputTokens: 250 });
++  });
++
++  it("skips rolled-back runs, dropped prompts, and turns without measured output or a positive duration", () => {
++    const rolledBack = {
++      runs: [{ id: "rolled-back-run", status: "rolled_back" }],
++      attempts: [{ id: "discarded-attempt", runId: "rolled-back-run" }],
++    };
++    expect(
++      deriveThreadTurnSpeed(
++        projection(
++          [
++            turn({
++              tokenUsage: { usedTokens: 1, outputTokens: 300 },
++              turnTokenUsage: { outputTokens: 300 },
++            }),
++            turn({
++              runAttemptId: "discarded-attempt",
++              turnTokenUsage: { outputTokens: 9_999 },
++            }),
++            turn({ promptDropped: true, turnTokenUsage: { outputTokens: 9_999 } }),
++            turn({
++              startedAt: DateTime.makeUnsafe("2026-12-17T10:00:10.000Z"),
++              turnTokenUsage: { outputTokens: 9_999 },
++            }),
++            turn({ turnTokenUsage: { outputTokens: 0 } }),
++            turn({
++              providerThreadId: "other-provider-thread",
++              turnTokenUsage: { outputTokens: 9_999 },
++            }),
++          ],
++          rolledBack,
++        ),
++      ),
++    ).toMatchObject({ outputTokens: 300 });
++  });
++
++  it("returns null when no finished turn reported output and timing", () => {
++    expect(deriveThreadTurnSpeed(projection([]))).toBeNull();
++    expect(
++      deriveThreadTurnSpeed(
++        projection([
++          turn({ startedAt: null, turnTokenUsage: { outputTokens: 100 } }),
++          turn({ completedAt: null, status: "running", turnTokenUsage: { outputTokens: 100 } }),
++        ]),
++      ),
++    ).toBeNull();
++  });
++});
+diff --git a/apps/web/src/components/chat/threadDetailsSpeed.logic.ts b/apps/web/src/components/chat/threadDetailsSpeed.logic.ts
+new file mode 100644
+index 0000000000..091b41af07
+--- /dev/null
++++ b/apps/web/src/components/chat/threadDetailsSpeed.logic.ts
+@@ -0,0 +1,40 @@
++import { keptProviderTurns } from "@t3tools/client-runtime/state/context-window";
++import type { ThreadStructure } from "@t3tools/client-runtime/state/models";
++import * as DateTime from "effect/DateTime";
++
++export interface ThreadTurnSpeed {
++  readonly outputTokens: number;
++  readonly startedAtMs: number;
++  readonly completedAtMs: number;
++  readonly model: string | null;
++}
++
++type ThreadTurnSpeedInput = Pick<ThreadStructure, "thread" | "providerTurns" | "runs" | "attempts">;
++
++/**
++ * The newest finished turn on the active provider thread that reported output tokens and both
++ * timestamps. Rolled-back runs are skipped, matching the context window's usage. A running turn
++ * has no turn total yet, so the readout keeps showing the last finished one.
++ */
++export function deriveThreadTurnSpeed(projection: ThreadTurnSpeedInput): ThreadTurnSpeed | null {
++  const activeProviderThreadId = projection.thread.activeProviderThreadId;
++  let latest: ThreadTurnSpeed | null = null;
++  for (const turn of keptProviderTurns(projection)) {
++    if (activeProviderThreadId !== null && turn.providerThreadId !== activeProviderThreadId) {
++      continue;
++    }
++    if (turn.promptDropped === true || turn.startedAt === null || turn.completedAt === null) {
++      continue;
++    }
++    // turnTokenUsage totals every model request in the turn, reasoning included; the context
++    // snapshot's outputTokens only describes the latest request, so it is just a fallback.
++    const outputTokens = turn.turnTokenUsage?.outputTokens ?? turn.tokenUsage?.outputTokens;
++    if (outputTokens === undefined || outputTokens <= 0) continue;
++    const startedAtMs = DateTime.toEpochMillis(turn.startedAt);
++    const completedAtMs = DateTime.toEpochMillis(turn.completedAt);
++    if (completedAtMs <= startedAtMs) continue;
++    if (latest !== null && startedAtMs < latest.startedAtMs) continue;
++    latest = { outputTokens, startedAtMs, completedAtMs, model: turn.model ?? null };
++  }
++  return latest;
++}
+diff --git a/apps/web/src/composer-vim.test.ts b/apps/web/src/composer-vim.test.ts
+new file mode 100644
+index 0000000000..9b253a4827
+--- /dev/null
++++ b/apps/web/src/composer-vim.test.ts
+@@ -0,0 +1,36 @@
++import { describe, expect, it } from "vite-plus/test";
++
++import {
++  clampNormal,
++  lineEnd,
++  lineStart,
++  nextWordStart,
++  prevWordStart,
++  wordEnd,
++} from "./composer-vim";
++
++const text = "foo bar.baz\n\nqux\n";
++
++describe("composer vim motions", () => {
++  it("finds line bounds", () => {
++    expect(lineStart(text, 6)).toBe(0);
++    expect(lineEnd(text, 6)).toBe(11);
++    expect(lineStart(text, 13)).toBe(13);
++    expect(lineEnd(text, 12)).toBe(12);
++  });
++
++  it("moves by words like vim", () => {
++    expect(nextWordStart(text, 0)).toBe(4);
++    expect(nextWordStart(text, 4)).toBe(7);
++    expect(nextWordStart(text, 7)).toBe(8);
++    expect(wordEnd(text, 0)).toBe(2);
++    expect(wordEnd(text, 2)).toBe(6);
++    expect(prevWordStart(text, 8)).toBe(7);
++    expect(prevWordStart(text, 4)).toBe(0);
++  });
++
++  it("keeps the normal-mode cursor off a line's newline", () => {
++    expect(clampNormal(text, 11)).toBe(10);
++    expect(clampNormal(text, 12)).toBe(12);
++  });
++});
+diff --git a/apps/web/src/composer-vim.ts b/apps/web/src/composer-vim.ts
+new file mode 100644
+index 0000000000..bce55003c8
+--- /dev/null
++++ b/apps/web/src/composer-vim.ts
+@@ -0,0 +1,1059 @@
++import { Extension, type Editor } from "@tiptap/core";
++import { closeHistory } from "@tiptap/pm/history";
++import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
++import { Plugin, PluginKey, TextSelection, type Transaction } from "@tiptap/pm/state";
++import { Decoration, DecorationSet, type EditorView } from "@tiptap/pm/view";
++import { useSyncExternalStore } from "react";
++
++// Vim-style modal editing for the composer. Insert mode is the default, so typing works as
++// usual; Escape enters normal mode. Enter, Tab and every Cmd/Alt shortcut pass through to the app.
++
++const VIM_ENABLED_STORAGE_KEY = "t3:vim-mode-enabled";
++
++function readStoredVimEnabled(): boolean {
++  try {
++    const raw = globalThis.localStorage?.getItem(VIM_ENABLED_STORAGE_KEY);
++    if (raw === "false") return false;
++  } catch {
++    // Ignore storage access errors (SSR / restricted contexts).
++  }
++  return true;
++}
++
++let vimEnabled = readStoredVimEnabled();
++const enabledListeners = new Set<() => void>();
++
++export function isVimEnabled(): boolean {
++  return vimEnabled;
++}
++
++export function setVimEnabled(enabled: boolean): void {
++  if (enabled === vimEnabled) return;
++  vimEnabled = enabled;
++  try {
++    globalThis.localStorage?.setItem(VIM_ENABLED_STORAGE_KEY, String(enabled));
++  } catch {
++    // Ignore storage access errors.
++  }
++  if (!enabled) setVimMode("insert");
++  for (const listener of enabledListeners) listener();
++}
++
++export function toggleVimEnabled(): void {
++  setVimEnabled(!vimEnabled);
++}
++
++function subscribeVimEnabled(listener: () => void): () => void {
++  enabledListeners.add(listener);
++  return () => {
++    enabledListeners.delete(listener);
++  };
++}
++
++export function useVimEnabled(): boolean {
++  return useSyncExternalStore(subscribeVimEnabled, isVimEnabled, isVimEnabled);
++}
++
++export type VimMode = "insert" | "normal" | "visual";
++
++let currentMode: VimMode = "insert";
++const modeListeners = new Set<() => void>();
++
++export function getVimMode(): VimMode {
++  return currentMode;
++}
++
++export function setVimMode(mode: VimMode): void {
++  if (mode === currentMode) return;
++  currentMode = mode;
++  for (const listener of modeListeners) listener();
++}
++
++function subscribeVimMode(listener: () => void): () => void {
++  modeListeners.add(listener);
++  return () => {
++    modeListeners.delete(listener);
++  };
++}
++
++export function useVimMode(): VimMode {
++  return useSyncExternalStore(subscribeVimMode, getVimMode, getVimMode);
++}
++
++// Flat text model: every textblock becomes a line ended by "\n"; inline atoms (chips) are U+FFFC.
++// pos[i] is the document position before character i, so pos is strictly increasing.
++
++const ATOM = "￼";
++
++export interface VimTextModel {
++  readonly text: string;
++  readonly pos: readonly number[];
++  readonly blockStarts: ReadonlySet<number>;
++}
++
++export function buildVimTextModel(doc: ProseMirrorNode): VimTextModel {
++  let text = "";
++  const pos: number[] = [];
++  const blockStarts = new Set<number>();
++  doc.descendants((node, nodePos) => {
++    if (!node.isTextblock) return true;
++    const start = nodePos + 1;
++    blockStarts.add(start);
++    node.forEach((child, offset) => {
++      if (child.isText) {
++        const value = child.text ?? "";
++        for (let k = 0; k < value.length; k++) {
++          text += value[k];
++          pos.push(start + offset + k);
++        }
++      } else {
++        text += ATOM;
++        pos.push(start + offset);
++      }
++    });
++    text += "\n";
++    pos.push(start + node.content.size);
++    return false;
++  });
++  if (text.length === 0) {
++    text = "\n";
++    pos.push(1);
++    blockStarts.add(1);
++  }
++  return { text, pos, blockStarts };
++}
++
++export function indexAtPos(model: VimTextModel, docPos: number): number {
++  let lo = 0;
++  let hi = model.pos.length - 1;
++  while (lo < hi) {
++    const mid = (lo + hi) >> 1;
++    if (model.pos[mid]! < docPos) lo = mid + 1;
++    else hi = mid;
++  }
++  return lo;
++}
++
++/** Document position just after character `index` (the "\n" itself has no width). */
++function posAfter(model: VimTextModel, index: number): number {
++  return model.text[index] === "\n" ? model.pos[index]! : model.pos[index]! + 1;
++}
++
++export function lineStart(text: string, index: number): number {
++  let i = index;
++  while (i > 0 && text[i - 1] !== "\n") i--;
++  return i;
++}
++
++/** Index of the "\n" that ends the line holding `index`. */
++export function lineEnd(text: string, index: number): number {
++  let i = index;
++  while (i < text.length - 1 && text[i] !== "\n") i++;
++  return i;
++}
++
++function firstNonBlank(text: string, index: number): number {
++  let i = lineStart(text, index);
++  const end = lineEnd(text, index);
++  while (i < end && (text[i] === " " || text[i] === "\t")) i++;
++  return i;
++}
++
++/** Normal mode never rests on a line's "\n" unless the line is empty. */
++export function clampNormal(text: string, index: number): number {
++  let i = Math.max(0, Math.min(index, text.length - 1));
++  if (text[i] === "\n" && i > 0 && text[i - 1] !== "\n") i--;
++  return i;
++}
++
++function charClass(c: string | undefined): 0 | 1 | 2 {
++  if (c === undefined || /\s/.test(c)) return 0;
++  if (/[\p{L}\p{N}_]/u.test(c)) return 1;
++  return 2;
++}
++
++export function nextWordStart(text: string, index: number): number {
++  let i = index;
++  const kind = charClass(text[i]);
++  if (kind !== 0) while (i < text.length && charClass(text[i]) === kind) i++;
++  while (i < text.length && charClass(text[i]) === 0) i++;
++  return Math.min(i, text.length - 1);
++}
++
++export function wordEnd(text: string, index: number): number {
++  let i = index + 1;
++  while (i < text.length && charClass(text[i]) === 0) i++;
++  const kind = charClass(text[i]);
++  if (kind !== 0) while (i + 1 < text.length && charClass(text[i + 1]) === kind) i++;
++  return Math.min(i, text.length - 1);
++}
++
++export function prevWordStart(text: string, index: number): number {
++  let i = index - 1;
++  while (i > 0 && charClass(text[i]) === 0) i--;
++  const kind = charClass(text[i]);
++  while (i > 0 && charClass(text[i - 1]) === kind) i--;
++  return Math.max(i, 0);
++}
++
++function verticalTarget(text: string, index: number, lines: number): number {
++  const column = index - lineStart(text, index);
++  let start = lineStart(text, index);
++  for (let n = 0; n < Math.abs(lines); n++) {
++    if (lines > 0) {
++      const end = lineEnd(text, start);
++      if (end >= text.length - 1) break;
++      start = end + 1;
++    } else {
++      if (start === 0) break;
++      start = lineStart(text, start - 1);
++    }
++  }
++  return clampNormal(text, Math.min(start + column, lineEnd(text, start)));
++}
++
++interface Register {
++  text: string;
++  linewise: boolean;
++}
++
++interface ViewState {
++  count: string;
++  operator: "d" | "c" | "y" | null;
++  blackHole: boolean;
++  pending: "g" | "r" | "leader" | "leader-y" | "leader-w" | null;
++  visualAnchor: number;
++  visualHead: number;
++  insertJAt: number;
++  yankFlashTimer: ReturnType<typeof setTimeout> | null;
++}
++
++const JK_TIMEOUT_MS = 250;
++const YANK_FLASH_MS = 200;
++const WRAP_PAIRS: Record<string, readonly [string, string]> = {
++  '"': ['"', '"'],
++  "'": ["'", "'"],
++  "(": ["(", ")"],
++  "[": ["[", "]"],
++  "{": ["{", "}"],
++  "`": ["`", "`"],
++};
++
++let register: Register = { text: "", linewise: false };
++const viewStates = new WeakMap<EditorView, ViewState>();
++
++function stateFor(view: EditorView): ViewState {
++  let state = viewStates.get(view);
++  if (!state) {
++    state = {
++      count: "",
++      operator: null,
++      blackHole: false,
++      pending: null,
++      visualAnchor: 0,
++      visualHead: 0,
++      insertJAt: 0,
++      yankFlashTimer: null,
++    };
++    viewStates.set(view, state);
++  }
++  return state;
++}
++
++function resetPending(state: ViewState): void {
++  state.count = "";
++  state.operator = null;
++  state.blackHole = false;
++  state.pending = null;
++}
++
++function yank(text: string, linewise: boolean): void {
++  const clean = text.replaceAll(ATOM, "");
++  register = { text: clean, linewise };
++  void navigator.clipboard?.writeText(clean).catch(() => undefined);
++}
++
++interface YankFlashRange {
++  from: number;
++  to: number;
++}
++
++function flashYank(view: EditorView, fromPos: number, toPos: number): void {
++  const state = stateFor(view);
++  if (state.yankFlashTimer !== null) {
++    clearTimeout(state.yankFlashTimer);
++    state.yankFlashTimer = null;
++  }
++  const max = view.state.doc.content.size;
++  const from = Math.max(0, Math.min(fromPos, max));
++  const to = Math.max(from, Math.min(toPos, max));
++  if (to <= from) return;
++  view.dispatch(
++    view.state.tr
++      .setMeta("addToHistory", false)
++      .setMeta(composerVimPluginKey, { yankFlash: { from, to } satisfies YankFlashRange }),
++  );
++  state.yankFlashTimer = setTimeout(() => {
++    state.yankFlashTimer = null;
++    if (view.isDestroyed) return;
++    view.dispatch(
++      view.state.tr
++        .setMeta("addToHistory", false)
++        .setMeta(composerVimPluginKey, { yankFlash: null }),
++    );
++  }, YANK_FLASH_MS);
++}
++
++let dispatchingVim = false;
++
++function dispatch(view: EditorView, tr: Transaction): void {
++  dispatchingVim = true;
++  try {
++    view.dispatch(closeHistory(tr.setMeta("vim", true).scrollIntoView()));
++  } finally {
++    dispatchingVim = false;
++  }
++}
++
++function moveTo(view: EditorView, model: VimTextModel, index: number): void {
++  const tr = view.state.tr.setSelection(TextSelection.create(view.state.doc, model.pos[index]!));
++  dispatch(view, tr);
++}
++
++/** Inserts lines at `at`, splitting textblocks between them (or "\n" inside code). */
++function insertLines(tr: Transaction, at: number, lines: readonly string[]): number {
++  let cursor = at;
++  for (let k = 0; k < lines.length; k++) {
++    if (lines[k]!.length > 0) {
++      tr.insertText(lines[k]!, cursor);
++      cursor += lines[k]!.length;
++    }
++    if (k < lines.length - 1) cursor = breakLine(tr, cursor);
++  }
++  return cursor;
++}
++
++function breakLine(tr: Transaction, at: number): number {
++  if (tr.doc.resolve(at).parent.type.spec.code) {
++    tr.insertText("\n", at);
++    return at + 1;
++  }
++  tr.split(at);
++  return at + 2;
++}
++
++function enterInsert(view: EditorView, docPos: number): void {
++  dispatch(view, view.state.tr.setSelection(TextSelection.create(view.state.doc, docPos)));
++  setVimMode("insert");
++}
++
++function setVisualSelection(view: EditorView, model: VimTextModel, state: ViewState): void {
++  const from = Math.min(state.visualAnchor, state.visualHead);
++  const to = Math.max(state.visualAnchor, state.visualHead);
++  const tr = view.state.tr.setSelection(
++    TextSelection.create(view.state.doc, model.pos[from]!, posAfter(model, to)),
++  );
++  dispatch(view, tr);
++}
++
++/** Motion target for a key, or null when the key is not a motion. */
++function motionTarget(
++  key: string,
++  text: string,
++  index: number,
++  count: number,
++): { target: number; inclusive: boolean; linewise?: boolean } | null {
++  let target = index;
++  switch (key) {
++    case "h":
++    case "ArrowLeft":
++    case "Backspace":
++      return { target: Math.max(lineStart(text, index), index - count), inclusive: false };
++    case "l":
++    case "ArrowRight":
++    case " ":
++      return {
++        target: Math.min(Math.max(lineEnd(text, index) - 1, index), index + count),
++        inclusive: false,
++      };
++    case "j":
++    case "ArrowDown":
++      return { target: verticalTarget(text, index, count), inclusive: false, linewise: true };
++    case "k":
++    case "ArrowUp":
++      return { target: verticalTarget(text, index, -count), inclusive: false, linewise: true };
++    case "w":
++    case "W":
++      for (let n = 0; n < count; n++) target = nextWordStart(text, target);
++      return { target, inclusive: false };
++    case "e":
++    case "E":
++      for (let n = 0; n < count; n++) target = wordEnd(text, target);
++      return { target, inclusive: true };
++    case "b":
++    case "B":
++      for (let n = 0; n < count; n++) target = prevWordStart(text, target);
++      return { target, inclusive: false };
++    case "0":
++    case "Home":
++      return { target: lineStart(text, index), inclusive: false };
++    case "^":
++      return { target: firstNonBlank(text, index), inclusive: false };
++    case "$":
++    case "End":
++      return {
++        target: Math.max(lineStart(text, index), lineEnd(text, index) - 1),
++        inclusive: true,
++      };
++    case "G":
++      return { target: lineStart(text, text.length - 1), inclusive: false, linewise: true };
++    default:
++      return null;
++  }
++}
++
++function lineRange(text: string, index: number, count: number): [number, number] {
++  const start = lineStart(text, index);
++  let end = lineEnd(text, index);
++  for (let n = 1; n < count && end < text.length - 1; n++) end = lineEnd(text, end + 1);
++  return [start, end];
++}
++
++/** Deletes whole lines [start, end] (end is the closing "\n"), keeping one empty line at least. */
++function deleteLines(tr: Transaction, model: VimTextModel, start: number, end: number): number {
++  const { text, pos } = model;
++  if (end < text.length - 1) {
++    tr.delete(pos[start]!, pos[end + 1]!);
++    return start;
++  }
++  if (start > 0) {
++    tr.delete(pos[start - 1]!, pos[end]!);
++    return lineStart(text, start - 1);
++  }
++  tr.delete(pos[start]!, pos[end]!);
++  return 0;
++}
++
++function applyOperator(
++  view: EditorView,
++  model: VimTextModel,
++  operator: "d" | "c" | "y",
++  from: number,
++  to: number,
++  linewise: boolean,
++  blackHole = false,
++): void {
++  const { text, pos } = model;
++  if (linewise) {
++    const start = lineStart(text, from);
++    const end = lineEnd(text, to);
++    if (!blackHole) yank(text.slice(start, end), true);
++    if (operator === "y") {
++      moveTo(view, model, clampNormal(text, from));
++      flashYank(view, pos[start]!, pos[end]!);
++      return;
++    }
++    if (operator === "c") {
++      const tr = view.state.tr;
++      const lastEnd = end;
++      tr.delete(pos[start]!, pos[lastEnd]!);
++      tr.setSelection(TextSelection.create(tr.doc, pos[start]!));
++      dispatch(view, tr);
++      setVimMode("insert");
++      return;
++    }
++    const tr = view.state.tr;
++    const landing = deleteLines(tr, model, start, end);
++    const next = buildVimTextModel(tr.doc);
++    const index = clampNormal(
++      next.text,
++      firstNonBlank(next.text, Math.min(landing, next.text.length - 1)),
++    );
++    tr.setSelection(TextSelection.create(tr.doc, next.pos[index]!));
++    dispatch(view, tr);
++    return;
++  }
++  if (to <= from) {
++    if (operator === "c") setVimMode("insert");
++    return;
++  }
++  if (!blackHole) yank(text.slice(from, to), false);
++  if (operator === "y") {
++    moveTo(view, model, clampNormal(text, from));
++    flashYank(view, pos[from]!, pos[to]!);
++    return;
++  }
++  const tr = view.state.tr.delete(pos[from]!, pos[to]!);
++  tr.setSelection(TextSelection.create(tr.doc, pos[from]!));
++  if (operator === "c") {
++    dispatch(view, tr);
++    setVimMode("insert");
++    return;
++  }
++  const next = buildVimTextModel(tr.doc);
++  const index = clampNormal(next.text, indexAtPos(next, pos[from]!));
++  tr.setSelection(TextSelection.create(tr.doc, next.pos[index]!));
++  dispatch(view, tr);
++}
++
++function paste(view: EditorView, model: VimTextModel, index: number, before: boolean): void {
++  if (!register.text) return;
++  const { text, pos } = model;
++  const tr = view.state.tr;
++  const lines = register.text.split("\n");
++  if (register.linewise) {
++    let at: number;
++    if (before) {
++      at = pos[lineStart(text, index)]!;
++      const end = insertLines(tr, at, lines);
++      breakLine(tr, end);
++    } else {
++      at = breakLine(tr, pos[lineEnd(text, index)]!);
++      insertLines(tr, at, lines);
++    }
++    tr.setSelection(TextSelection.create(tr.doc, at));
++    dispatch(view, tr);
++    return;
++  }
++  const at = before ? pos[index]! : posAfter(model, index);
++  const end = insertLines(tr, at, lines);
++  tr.setSelection(TextSelection.create(tr.doc, Math.max(at, end - 1)));
++  dispatch(view, tr);
++}
++
++function moveVisualLines(
++  view: EditorView,
++  model: VimTextModel,
++  state: ViewState,
++  direction: 1 | -1,
++): void {
++  const { text, pos } = model;
++  if (text.includes(ATOM)) return;
++  const body = text.endsWith("\n") ? text.slice(0, -1) : text;
++  const lines = body.split("\n");
++  if (lines.length < 2) return;
++  const from = Math.min(state.visualAnchor, state.visualHead);
++  const to = Math.max(state.visualAnchor, state.visualHead);
++  let startLine = 0;
++  let endLine = 0;
++  let offset = 0;
++  for (let i = 0; i < lines.length; i++) {
++    const nextOffset = offset + lines[i]!.length + 1;
++    if (from >= offset && from < nextOffset) startLine = i;
++    if (to >= offset && to < nextOffset) endLine = i;
++    offset = nextOffset;
++  }
++  if (direction === 1 && endLine >= lines.length - 1) return;
++  if (direction === -1 && startLine <= 0) return;
++
++  const moved = lines.slice(startLine, endLine + 1);
++  if (direction === 1) {
++    const below = lines[endLine + 1]!;
++    lines.splice(startLine, moved.length + 1, below, ...moved);
++    startLine += 1;
++    endLine += 1;
++  } else {
++    const above = lines[startLine - 1]!;
++    lines.splice(startLine - 1, moved.length + 1, ...moved, above);
++    startLine -= 1;
++    endLine -= 1;
++  }
++
++  const tr = view.state.tr;
++  tr.delete(pos[0]!, pos[text.length - 1]!);
++  insertLines(tr, pos[0]!, lines);
++  const next = buildVimTextModel(tr.doc);
++  let newFrom = 0;
++  let newTo = 0;
++  offset = 0;
++  for (let i = 0; i < lines.length; i++) {
++    if (i === startLine) newFrom = offset;
++    if (i === endLine) newTo = offset + Math.max(0, lines[i]!.length - 1);
++    offset += lines[i]!.length + 1;
++  }
++  state.visualAnchor = newFrom;
++  state.visualHead = newTo;
++  tr.setSelection(TextSelection.create(tr.doc, next.pos[newFrom]!, posAfter(next, newTo)));
++  dispatch(view, tr);
++}
++
++function handleVisualKey(
++  view: EditorView,
++  model: VimTextModel,
++  state: ViewState,
++  key: string,
++): boolean {
++  const { text, pos } = model;
++  if (key === "Escape" || key === "v") {
++    resetPending(state);
++    setVimMode("normal");
++    moveTo(view, model, clampNormal(text, state.visualHead));
++    return true;
++  }
++  const from = Math.min(state.visualAnchor, state.visualHead);
++  const to = Math.max(state.visualAnchor, state.visualHead);
++  if (state.pending === "leader") {
++    state.pending = null;
++    if (key === "d") {
++      setVimMode("normal");
++      applyOperator(view, model, "d", from, Math.min(to + 1, text.length - 1), false, true);
++      return true;
++    }
++    if (key === "w") {
++      state.pending = "leader-w";
++      return true;
++    }
++    return true;
++  }
++  if (state.pending === "leader-w") {
++    state.pending = null;
++    const pair = WRAP_PAIRS[key];
++    if (pair) {
++      const [open, close] = pair;
++      const startDocPos = pos[from]!;
++      const endDocPos = posAfter(model, to);
++      const tr = view.state.tr.insertText(close, endDocPos).insertText(open, startDocPos);
++      const next = buildVimTextModel(tr.doc);
++      const landing = clampNormal(next.text, indexAtPos(next, startDocPos));
++      tr.setSelection(TextSelection.create(tr.doc, next.pos[landing]!));
++      dispatch(view, tr);
++      setVimMode("normal");
++    }
++    return true;
++  }
++  if (key === " ") {
++    state.pending = "leader";
++    return true;
++  }
++  if (key === "J") {
++    moveVisualLines(view, model, state, 1);
++    return true;
++  }
++  if (key === "K") {
++    moveVisualLines(view, model, state, -1);
++    return true;
++  }
++  if (key === "d" || key === "x" || key === "c" || key === "y") {
++    setVimMode("normal");
++    applyOperator(
++      view,
++      model,
++      key === "x" ? "d" : key,
++      from,
++      Math.min(to + 1, text.length - 1),
++      false,
++    );
++    return true;
++  }
++  if (key === "o") {
++    [state.visualAnchor, state.visualHead] = [state.visualHead, state.visualAnchor];
++    setVisualSelection(view, model, state);
++    return true;
++  }
++  const count = Math.max(1, Number.parseInt(state.count || "1", 10));
++  if (/^[1-9]$/.test(key) || (key === "0" && state.count)) {
++    state.count += key;
++    return true;
++  }
++  const motion = motionTarget(key, text, state.visualHead, count);
++  state.count = "";
++  if (motion) {
++    state.visualHead = motion.target;
++    setVisualSelection(view, model, state);
++  }
++  return true;
++}
++
++function handleNormalKey(view: EditorView, editor: Editor, event: KeyboardEvent): boolean {
++  const state = stateFor(view);
++  const model = buildVimTextModel(view.state.doc);
++  const { text, pos } = model;
++  const key = event.key;
++
++  if (event.ctrlKey) {
++    if (key === "r") {
++      editor.commands.redo();
++      return true;
++    }
++    return false;
++  }
++
++  if (getVimMode() === "visual") return handleVisualKey(view, model, state, key);
++
++  const index = clampNormal(text, indexAtPos(model, view.state.selection.head));
++
++  if (state.pending === "r") {
++    state.pending = null;
++    if (key.length === 1 && text[index] !== "\n") {
++      const tr = view.state.tr.insertText(key, pos[index]!, posAfter(model, index));
++      tr.setSelection(TextSelection.create(tr.doc, pos[index]!));
++      dispatch(view, tr);
++    }
++    resetPending(state);
++    return true;
++  }
++  if (state.pending === "leader") {
++    state.pending = null;
++    if (key === "y") {
++      state.pending = "leader-y";
++      return true;
++    }
++    if (key === "d") {
++      state.operator = "d";
++      state.blackHole = true;
++      return true;
++    }
++    resetPending(state);
++    return true;
++  }
++  if (state.pending === "leader-y") {
++    state.pending = null;
++    if (key === "a") {
++      yank(text.endsWith("\n") ? text.slice(0, -1) : text, true);
++      flashYank(view, pos[0]!, pos[text.length - 1]!);
++    } else if (key === "y") {
++      const [start, end] = lineRange(text, index, 1);
++      applyOperator(view, model, "y", start, end, true);
++    }
++    resetPending(state);
++    return true;
++  }
++  if (state.pending === "g") {
++    state.pending = null;
++    if (key === "g") {
++      if (state.operator) {
++        applyOperator(view, model, state.operator, 0, index, true, state.blackHole);
++      } else {
++        moveTo(view, model, firstNonBlank(text, 0));
++      }
++    }
++    resetPending(state);
++    return true;
++  }
++
++  if (key === "Escape") {
++    if (state.count || state.operator || state.pending) {
++      resetPending(state);
++      return true;
++    }
++    return false;
++  }
++
++  if (!state.operator && !state.count && key === " ") {
++    state.pending = "leader";
++    return true;
++  }
++
++  if (/^[1-9]$/.test(key) || (key === "0" && state.count)) {
++    state.count += key;
++    return true;
++  }
++  const count = Math.max(1, Number.parseInt(state.count || "1", 10));
++
++  if (state.operator) {
++    const operator = state.operator;
++    const blackHole = state.blackHole;
++    if (key === operator) {
++      const [start, end] = lineRange(text, index, count);
++      applyOperator(view, model, operator, start, end, true, blackHole);
++      resetPending(state);
++      return true;
++    }
++    if (key === "g") {
++      state.pending = "g";
++      return true;
++    }
++    if (key === "l" || key === " " || key === "ArrowRight") {
++      resetPending(state);
++      applyOperator(
++        view,
++        model,
++        operator,
++        index,
++        Math.min(index + count, lineEnd(text, index)),
++        false,
++        blackHole,
++      );
++      return true;
++    }
++    // Vim treats cw like ce.
++    const motionKey = operator === "c" && (key === "w" || key === "W") ? "e" : key;
++    const motion = motionTarget(motionKey, text, index, count);
++    resetPending(state);
++    if (!motion) return true;
++    if (motion.linewise) {
++      applyOperator(
++        view,
++        model,
++        operator,
++        Math.min(index, motion.target),
++        Math.max(index, motion.target),
++        true,
++        blackHole,
++      );
++      return true;
++    }
++    let from = Math.min(index, motion.target);
++    let to = Math.max(index, motion.target) + (motion.inclusive ? 1 : 0);
++    // dw on the last word stops at the line end instead of joining lines.
++    to = Math.min(to, lineEnd(text, from));
++    from = Math.max(from, lineStart(text, index));
++    applyOperator(view, model, operator, from, to, false, blackHole);
++    return true;
++  }
++
++  const motion = motionTarget(key, text, index, count);
++  if (motion) {
++    resetPending(state);
++    moveTo(view, model, clampNormal(text, motion.target));
++    return true;
++  }
++
++  const atLineEnd = pos[lineEnd(text, index)]!;
++  switch (key) {
++    case "i":
++      enterInsert(view, pos[index]!);
++      break;
++    case "a":
++      enterInsert(view, posAfter(model, index));
++      break;
++    case "I":
++      enterInsert(view, pos[firstNonBlank(text, index)]!);
++      break;
++    case "A":
++      enterInsert(view, atLineEnd);
++      break;
++    case "o": {
++      const tr = view.state.tr;
++      const at = breakLine(tr, atLineEnd);
++      tr.setSelection(TextSelection.create(tr.doc, at));
++      dispatch(view, tr);
++      setVimMode("insert");
++      break;
++    }
++    case "O": {
++      const tr = view.state.tr;
++      const at = pos[lineStart(text, index)]!;
++      breakLine(tr, at);
++      tr.setSelection(TextSelection.create(tr.doc, at));
++      dispatch(view, tr);
++      setVimMode("insert");
++      break;
++    }
++    case "x":
++      if (text[index] !== "\n") {
++        applyOperator(
++          view,
++          model,
++          "d",
++          index,
++          Math.min(index + count, lineEnd(text, index)),
++          false,
++        );
++      }
++      break;
++    case "X":
++      applyOperator(
++        view,
++        model,
++        "d",
++        Math.max(lineStart(text, index), index - count),
++        index,
++        false,
++      );
++      break;
++    case "D":
++      applyOperator(view, model, "d", index, lineEnd(text, index), false);
++      break;
++    case "C":
++      applyOperator(view, model, "c", index, lineEnd(text, index), false);
++      break;
++    case "S": {
++      const [start, end] = lineRange(text, index, count);
++      applyOperator(view, model, "c", start, end, true);
++      break;
++    }
++    case "Y": {
++      const [start, end] = lineRange(text, index, count);
++      applyOperator(view, model, "y", start, end, true);
++      break;
++    }
++    case "d":
++    case "c":
++    case "y":
++      state.operator = key;
++      return true;
++    case "g":
++      state.pending = "g";
++      return true;
++    case "r":
++      state.pending = "r";
++      return true;
++    case "p":
++      paste(view, model, index, false);
++      break;
++    case "P":
++      paste(view, model, index, true);
++      break;
++    case "u":
++      for (let n = 0; n < count; n++) editor.commands.undo();
++      break;
++    case "v":
++      state.visualAnchor = index;
++      state.visualHead = index;
++      setVimMode("visual");
++      setVisualSelection(view, model, state);
++      break;
++    case "V": {
++      const start = lineStart(text, index);
++      const end = lineEnd(text, index);
++      state.visualAnchor = start;
++      state.visualHead = Math.max(start, end - 1);
++      setVimMode("visual");
++      setVisualSelection(view, model, state);
++      break;
++    }
++    default:
++      // Unbound printable keys are swallowed so normal mode never types; others pass through.
++      resetPending(state);
++      return key.length === 1;
++  }
++  resetPending(state);
++  return true;
++}
++
++const composerVimPluginKey = new PluginKey<YankFlashRange | null>("composerVim");
++
++export const ComposerVimExtension = Extension.create({
++  name: "composerVim",
++
++  addProseMirrorPlugins() {
++    const editor = this.editor;
++    return [
++      new Plugin<YankFlashRange | null>({
++        key: composerVimPluginKey,
++        state: {
++          init() {
++            return null;
++          },
++          apply(tr, value) {
++            const meta = tr.getMeta(composerVimPluginKey) as
++              | { yankFlash?: YankFlashRange | null }
++              | undefined;
++            if (meta && "yankFlash" in meta) return meta.yankFlash ?? null;
++            if (tr.docChanged) return null;
++            return value;
++          },
++        },
++        view(view) {
++          const sync = () => {
++            view.dom.setAttribute("data-vim-mode", getVimMode());
++          };
++          sync();
++          const unsubscribe = subscribeVimMode(sync);
++          return {
++            update(updatedView, previousState) {
++              // The app clears the composer after sending; start the next message in insert mode.
++              if (
++                !dispatchingVim &&
++                previousState.doc.textContent.length > 0 &&
++                updatedView.state.doc.textContent.length === 0
++              ) {
++                setVimMode("insert");
++              }
++            },
++            destroy() {
++              unsubscribe();
++              const state = viewStates.get(view);
++              if (state?.yankFlashTimer !== null && state?.yankFlashTimer !== undefined) {
++                clearTimeout(state.yankFlashTimer);
++                state.yankFlashTimer = null;
++              }
++            },
++          };
++        },
++        props: {
++          decorations(editorState) {
++            const range = composerVimPluginKey.getState(editorState);
++            if (!range || range.to <= range.from) return null;
++            return DecorationSet.create(editorState.doc, [
++              Decoration.inline(range.from, range.to, {
++                style: "background: var(--nv-strong, #fab387); color: var(--nv-on, #11111b);",
++              }),
++            ]);
++          },
++          handleDOMEvents: {
++            keydown(view, event) {
++              if (
++                !isVimEnabled() ||
++                getVimMode() === "insert" ||
++                event.isComposing ||
++                event.metaKey ||
++                event.altKey
++              ) {
++                return false;
++              }
++              if (event.key === "Enter" || event.key === "Tab") return false;
++              const handled = handleNormalKey(view, editor, event);
++              if (handled) event.preventDefault();
++              return handled;
++            },
++            blur(view) {
++              stateFor(view).insertJAt = 0;
++              if (getVimMode() === "visual") setVimMode("normal");
++              return false;
++            },
++          },
++          // Runs after the composer's own key handling, so open menus keep their Escape.
++          handleKeyDown(view, event) {
++            if (!isVimEnabled() || getVimMode() !== "insert" || event.isComposing) return false;
++            const state = stateFor(view);
++            if (event.metaKey || event.ctrlKey || event.altKey) {
++              state.insertJAt = 0;
++              return false;
++            }
++            if (!event.shiftKey && event.key === "j") {
++              state.insertJAt = performance.now();
++              return false;
++            }
++            if (
++              !event.shiftKey &&
++              event.key === "k" &&
++              state.insertJAt > 0 &&
++              performance.now() - state.insertJAt <= JK_TIMEOUT_MS
++            ) {
++              state.insertJAt = 0;
++              const model = buildVimTextModel(view.state.doc);
++              const headIndex = indexAtPos(model, view.state.selection.head);
++              if (headIndex > 0 && model.text[headIndex - 1] === "j") {
++                const tr = view.state.tr.delete(model.pos[headIndex - 1]!, model.pos[headIndex]!);
++                const next = buildVimTextModel(tr.doc);
++                const back = Math.max(0, headIndex - 2);
++                const target = clampNormal(
++                  next.text,
++                  back >= lineStart(next.text, Math.min(headIndex - 1, next.text.length - 1))
++                    ? back
++                    : Math.min(headIndex - 1, next.text.length - 1),
++                );
++                tr.setSelection(TextSelection.create(tr.doc, next.pos[target]!));
++                dispatch(view, tr);
++                setVimMode("normal");
++                event.preventDefault();
++                return true;
++              }
++            }
++            state.insertJAt = 0;
++            if (event.key !== "Escape" || event.shiftKey) return false;
++            const model = buildVimTextModel(view.state.doc);
++            const index = indexAtPos(model, view.state.selection.head);
++            const back = index > lineStart(model.text, index) ? index - 1 : index;
++            setVimMode("normal");
++            moveTo(view, model, clampNormal(model.text, back));
++            event.preventDefault();
++            return true;
++          },
++        },
++      }),
++    ];
++  },
++});
+diff --git a/apps/web/src/i18n/translations/de.json b/apps/web/src/i18n/translations/de.json
+index 0af874bc2d..be63fd7530 100644
+--- a/apps/web/src/i18n/translations/de.json
++++ b/apps/web/src/i18n/translations/de.json
+@@ -10861,6 +10861,11 @@
+   ],
+   "159ddd0d146a0f22": "Beobachtet: Der Agent wird geweckt, wenn Checks fertig sind, jemand kommentiert oder der Branch Konflikte hat. Klicke zum Beenden.",
+   "1cbc8b5db51b4c77": "Mergen",
++  "d909e6fa48a76946": "Last turn",
++  "1ebf217bcd90308e": [["tokens"], " output tokens in ", ["seconds"], "s"],
++  "4488d05f4cf56554": "Token speed",
++  "3c02dc04df184eaf": "Speed",
++  "4e93398187ffe236": [["rate"], " tok/s"],
+   "9f6da3c4955bdd3a": "Nicht begonnen",
+   "8e87a705b94895b2": "Läuft",
+   "923f23c203c37117": "Aufgaben",
+diff --git a/apps/web/src/i18n/translations/en.json b/apps/web/src/i18n/translations/en.json
+index 54faf8fa62..c20a3fe510 100644
+--- a/apps/web/src/i18n/translations/en.json
++++ b/apps/web/src/i18n/translations/en.json
+@@ -10565,6 +10565,11 @@
+   ],
+   "159ddd0d146a0f22": "Watching: the agent wakes when checks finish, someone comments, or the branch conflicts. Click to stop.",
+   "1cbc8b5db51b4c77": "Merge",
++  "d909e6fa48a76946": "Last turn",
++  "1ebf217bcd90308e": [["tokens"], " output tokens in ", ["seconds"], "s"],
++  "4488d05f4cf56554": "Token speed",
++  "3c02dc04df184eaf": "Speed",
++  "4e93398187ffe236": [["rate"], " tok/s"],
+   "9f6da3c4955bdd3a": "Pending",
+   "8e87a705b94895b2": "Running",
+   "923f23c203c37117": "Tasks",
+diff --git a/apps/web/src/i18n/translations/es.json b/apps/web/src/i18n/translations/es.json
+index 6c1396b69b..b0349d18e1 100644
+--- a/apps/web/src/i18n/translations/es.json
++++ b/apps/web/src/i18n/translations/es.json
+@@ -10722,6 +10722,11 @@
+   ],
+   "159ddd0d146a0f22": "Siguiendo: el agente se activa cuando terminan las comprobaciones, alguien comenta o la rama tiene conflictos. Haz clic para dejar de seguir.",
+   "1cbc8b5db51b4c77": "Fusionar",
++  "d909e6fa48a76946": "Last turn",
++  "1ebf217bcd90308e": [["tokens"], " output tokens in ", ["seconds"], "s"],
++  "4488d05f4cf56554": "Token speed",
++  "3c02dc04df184eaf": "Speed",
++  "4e93398187ffe236": [["rate"], " tok/s"],
+   "9f6da3c4955bdd3a": "Sin empezar",
+   "8e87a705b94895b2": "En curso",
+   "923f23c203c37117": "Tareas",
+diff --git a/apps/web/src/i18n/translations/fr.json b/apps/web/src/i18n/translations/fr.json
+index 409f9e905a..ec515fa513 100644
+--- a/apps/web/src/i18n/translations/fr.json
++++ b/apps/web/src/i18n/translations/fr.json
+@@ -10799,6 +10799,11 @@
+   ],
+   "159ddd0d146a0f22": "Surveillance : l’agent se réveille quand les checks se terminent, que quelqu’un commente ou que la branche entre en conflit. Cliquez pour arrêter.",
+   "1cbc8b5db51b4c77": "Fusionner",
++  "d909e6fa48a76946": "Last turn",
++  "1ebf217bcd90308e": [["tokens"], " output tokens in ", ["seconds"], "s"],
++  "4488d05f4cf56554": "Token speed",
++  "3c02dc04df184eaf": "Speed",
++  "4e93398187ffe236": [["rate"], " tok/s"],
+   "9f6da3c4955bdd3a": "Non commencé",
+   "8e87a705b94895b2": "En cours",
+   "923f23c203c37117": "Tâches",
+diff --git a/apps/web/src/i18n/translations/ja.json b/apps/web/src/i18n/translations/ja.json
+index 02c13ef9ca..45efacf8a6 100644
+--- a/apps/web/src/i18n/translations/ja.json
++++ b/apps/web/src/i18n/translations/ja.json
+@@ -10226,6 +10226,11 @@
+   ],
+   "159ddd0d146a0f22": "監視中: チェックの完了、コメントの追加、ブランチの競合が発生するとエージェントが起動します。クリックすると停止します。",
+   "1cbc8b5db51b4c77": "マージ",
++  "d909e6fa48a76946": "Last turn",
++  "1ebf217bcd90308e": [["tokens"], " output tokens in ", ["seconds"], "s"],
++  "4488d05f4cf56554": "Token speed",
++  "3c02dc04df184eaf": "Speed",
++  "4e93398187ffe236": [["rate"], " tok/s"],
+   "9f6da3c4955bdd3a": "未着手",
+   "8e87a705b94895b2": "実行中",
+   "923f23c203c37117": "タスク",
+diff --git a/apps/web/src/i18n/translations/ko.json b/apps/web/src/i18n/translations/ko.json
+index 6731b67151..a6df0acbeb 100644
+--- a/apps/web/src/i18n/translations/ko.json
++++ b/apps/web/src/i18n/translations/ko.json
+@@ -10081,6 +10081,11 @@
+   ],
+   "159ddd0d146a0f22": "지켜보는 중: 검사가 끝나거나, 누군가 댓글을 달거나, 브랜치가 충돌하면 에이전트가 깨어납니다. 클릭하여 중지하세요.",
+   "1cbc8b5db51b4c77": "병합",
++  "d909e6fa48a76946": "Last turn",
++  "1ebf217bcd90308e": [["tokens"], " output tokens in ", ["seconds"], "s"],
++  "4488d05f4cf56554": "Token speed",
++  "3c02dc04df184eaf": "Speed",
++  "4e93398187ffe236": [["rate"], " tok/s"],
+   "9f6da3c4955bdd3a": "시작 전",
+   "8e87a705b94895b2": "진행 중",
+   "923f23c203c37117": "작업",
+diff --git a/apps/web/src/i18n/translations/pl.json b/apps/web/src/i18n/translations/pl.json
+index 0dbcc59738..ccfb61ea6a 100644
+--- a/apps/web/src/i18n/translations/pl.json
++++ b/apps/web/src/i18n/translations/pl.json
+@@ -11744,6 +11744,11 @@
+   ],
+   "159ddd0d146a0f22": "Obserwacja: agent budzi się, gdy zakończą się sprawdzenia, ktoś doda komentarz lub gałęzie wejdą w konflikt. Kliknij, aby zatrzymać.",
+   "1cbc8b5db51b4c77": "Scal",
++  "d909e6fa48a76946": "Last turn",
++  "1ebf217bcd90308e": [["tokens"], " output tokens in ", ["seconds"], "s"],
++  "4488d05f4cf56554": "Token speed",
++  "3c02dc04df184eaf": "Speed",
++  "4e93398187ffe236": [["rate"], " tok/s"],
+   "9f6da3c4955bdd3a": "Nie rozpoczęto",
+   "8e87a705b94895b2": "W toku",
+   "923f23c203c37117": "Zadania",
+diff --git a/apps/web/src/i18n/translations/pt-BR.json b/apps/web/src/i18n/translations/pt-BR.json
+index e536c47fd8..2224770f51 100644
+--- a/apps/web/src/i18n/translations/pt-BR.json
++++ b/apps/web/src/i18n/translations/pt-BR.json
+@@ -10762,6 +10762,11 @@
+   ],
+   "159ddd0d146a0f22": "Acompanhando: o agente é ativado quando as verificações terminam, alguém comenta ou o branch entra em conflito. Clique para parar.",
+   "1cbc8b5db51b4c77": "Mesclar",
++  "d909e6fa48a76946": "Last turn",
++  "1ebf217bcd90308e": [["tokens"], " output tokens in ", ["seconds"], "s"],
++  "4488d05f4cf56554": "Token speed",
++  "3c02dc04df184eaf": "Speed",
++  "4e93398187ffe236": [["rate"], " tok/s"],
+   "9f6da3c4955bdd3a": "Não iniciada",
+   "8e87a705b94895b2": "Em andamento",
+   "923f23c203c37117": "Tarefas",
+diff --git a/apps/web/src/i18n/translations/ru.json b/apps/web/src/i18n/translations/ru.json
+index 8960debf68..46539dc7ac 100644
+--- a/apps/web/src/i18n/translations/ru.json
++++ b/apps/web/src/i18n/translations/ru.json
+@@ -11663,6 +11663,11 @@
+   ],
+   "159ddd0d146a0f22": "Отслеживается: агент проснётся, когда завершатся проверки, кто-то оставит комментарий или в ветке появится конфликт. Нажмите, чтобы прекратить.",
+   "1cbc8b5db51b4c77": "Слить",
++  "d909e6fa48a76946": "Last turn",
++  "1ebf217bcd90308e": [["tokens"], " output tokens in ", ["seconds"], "s"],
++  "4488d05f4cf56554": "Token speed",
++  "3c02dc04df184eaf": "Speed",
++  "4e93398187ffe236": [["rate"], " tok/s"],
+   "9f6da3c4955bdd3a": "Не начато",
+   "8e87a705b94895b2": "Выполняется",
+   "923f23c203c37117": "Задачи",
+diff --git a/apps/web/src/i18n/translations/sv.json b/apps/web/src/i18n/translations/sv.json
+index f7c4ec2a97..afa58f128b 100644
+--- a/apps/web/src/i18n/translations/sv.json
++++ b/apps/web/src/i18n/translations/sv.json
+@@ -10687,6 +10687,11 @@
+   ],
+   "159ddd0d146a0f22": "Bevakar: agenten vaknar när kontrollerna är klara, någon kommenterar eller grenen får konflikter. Klicka för att sluta.",
+   "1cbc8b5db51b4c77": "Merga",
++  "d909e6fa48a76946": "Last turn",
++  "1ebf217bcd90308e": [["tokens"], " output tokens in ", ["seconds"], "s"],
++  "4488d05f4cf56554": "Token speed",
++  "3c02dc04df184eaf": "Speed",
++  "4e93398187ffe236": [["rate"], " tok/s"],
+   "9f6da3c4955bdd3a": "Inte påbörjad",
+   "8e87a705b94895b2": "Pågår",
+   "923f23c203c37117": "Uppgifter",
+diff --git a/apps/web/src/i18n/translations/zh.json b/apps/web/src/i18n/translations/zh.json
+index 6195ab7a97..14305806a1 100644
+--- a/apps/web/src/i18n/translations/zh.json
++++ b/apps/web/src/i18n/translations/zh.json
+@@ -9870,6 +9870,11 @@
+   ],
+   "159ddd0d146a0f22": "关注中：检查完成、有人评论或分支出现冲突时，智能体会被唤醒。点击停止关注。",
+   "1cbc8b5db51b4c77": "合并",
++  "d909e6fa48a76946": "Last turn",
++  "1ebf217bcd90308e": [["tokens"], " output tokens in ", ["seconds"], "s"],
++  "4488d05f4cf56554": "Token speed",
++  "3c02dc04df184eaf": "Speed",
++  "4e93398187ffe236": [["rate"], " tok/s"],
+   "9f6da3c4955bdd3a": "未开始",
+   "8e87a705b94895b2": "进行中",
+   "923f23c203c37117": "任务",
+diff --git a/apps/web/src/lib/sidebarTree.ts b/apps/web/src/lib/sidebarTree.ts
+index 6440a85461..f1c0c1a0fa 100644
+--- a/apps/web/src/lib/sidebarTree.ts
++++ b/apps/web/src/lib/sidebarTree.ts
+@@ -1,3 +1,5 @@
++import { isVimEnabled } from "../composer-vim";
++
+ const ROW = "[data-sidebar-row]";
+ 
+ /** Ref callback for a sidebar list; installs its keyboard navigation and returns its cleanup. */
+@@ -100,25 +102,46 @@ export function installSidebarTree(root: HTMLElement) {
+       event.isComposing ||
+       event.altKey ||
+       event.ctrlKey ||
+-      event.metaKey ||
+-      event.shiftKey
++      event.metaKey
+     )
+       return;
+     if (!(row instanceof HTMLElement) || !row.matches(ROW)) return;
+     const rows = visibleRows();
+     const index = rows.indexOf(row);
+     if (index < 0) return;
++    const vim = isVimEnabled();
++    if (event.shiftKey) {
++      if (vim && event.key === "G") {
++        event.preventDefault();
++        event.stopPropagation();
++        const target = rows.at(-1);
++        if (target) focusRow(target);
++      }
++      return;
++    }
+     let target: HTMLElement | undefined;
+     switch (event.key) {
+       case "ArrowDown":
+         target = rows[Math.min(index + 1, rows.length - 1)];
+         break;
++      case "j":
++        if (!vim) return;
++        target = rows[Math.min(index + 1, rows.length - 1)];
++        break;
+       case "ArrowUp":
+         target = rows[Math.max(index - 1, 0)];
+         break;
++      case "k":
++        if (!vim) return;
++        target = rows[Math.max(index - 1, 0)];
++        break;
+       case "Home":
+         target = rows[0];
+         break;
++      case "g":
++        if (!vim) return;
++        target = rows[0];
++        break;
+       case "End":
+         target = rows.at(-1);
+         break;
+@@ -129,6 +152,14 @@ export function installSidebarTree(root: HTMLElement) {
+             (candidate) => candidate.dataset.sidebarParent === row.dataset.sidebarRow,
+           );
+         break;
++      case "l":
++        if (!vim) return;
++        if (row.getAttribute("aria-expanded") === "false") row.click();
++        else
++          target = rows.find(
++            (candidate) => candidate.dataset.sidebarParent === row.dataset.sidebarRow,
++          );
++        break;
+       case "ArrowLeft":
+         if (row.getAttribute("aria-expanded") === "true") row.click();
+         else
+@@ -136,6 +167,14 @@ export function installSidebarTree(root: HTMLElement) {
+             (candidate) => candidate.dataset.sidebarRow === row.dataset.sidebarParent,
+           );
+         break;
++      case "h":
++        if (!vim) return;
++        if (row.getAttribute("aria-expanded") === "true") row.click();
++        else
++          target = rows.find(
++            (candidate) => candidate.dataset.sidebarRow === row.dataset.sidebarParent,
++          );
++        break;
+       // Row handlers own Enter, Space, F2 rename, and the context menu.
+       default:
+         return;
+diff --git a/apps/web/src/lib/vimPaneNavigation.ts b/apps/web/src/lib/vimPaneNavigation.ts
+new file mode 100644
+index 0000000000..9c08cdc5a2
+--- /dev/null
++++ b/apps/web/src/lib/vimPaneNavigation.ts
+@@ -0,0 +1,103 @@
++import { isVimEnabled } from "../composer-vim";
++import {
++  moveWorkspaceFocus,
++  moveWorkspaceFocusToward,
++  requestWorkspaceFocus,
++  type WorkspaceFocusDirection,
++} from "./workspaceFocus";
++
++const DIRECTIONS: Record<string, WorkspaceFocusDirection> = {
++  h: "left",
++  ArrowLeft: "left",
++  l: "right",
++  ArrowRight: "right",
++  k: "up",
++  ArrowUp: "up",
++  j: "down",
++  ArrowDown: "down",
++};
++
++const CTRL_DIRECTIONS: Record<string, WorkspaceFocusDirection> = {
++  h: "left",
++  l: "right",
++  k: "up",
++  j: "down",
++};
++
++const PREFIX_TIMEOUT_MS = 1500;
++const MODIFIERS = new Set(["Control", "Shift", "Alt", "Meta"]);
++const ESCAPE_IGNORE_SELECTOR =
++  '.xterm, input, textarea, select, [contenteditable="true"], [role="dialog"], [role="alertdialog"], [aria-modal="true"], dialog[open], [role="menu"], [role="listbox"], [data-slot$="-popup"]';
++
++/**
++ * Vim's window keys for workspace areas: Ctrl-h/j/k/l or Ctrl-W then h/j/k/l (or arrows) moves
++ * to the nearest area that way, Ctrl-W w/W cycles like F6, and Escape from another area returns
++ * focus to the composer. The terminal keeps Ctrl and Escape keys.
++ */
++export function startVimPaneNavigation(doc: Document): () => void {
++  let armedUntil = 0;
++  const consume = (event: KeyboardEvent) => {
++    event.preventDefault();
++    event.stopPropagation();
++  };
++  const onKeyDown = (event: KeyboardEvent) => {
++    if (!isVimEnabled() || event.isComposing) return;
++    if (armedUntil > performance.now()) {
++      if (MODIFIERS.has(event.key)) return;
++      armedUntil = 0;
++      const direction = DIRECTIONS[event.key];
++      if (direction) moveWorkspaceFocusToward(direction);
++      else if (event.key === "w") moveWorkspaceFocus(1);
++      else if (event.key === "W") moveWorkspaceFocus(-1);
++      else if (event.key !== "Escape") return;
++      consume(event);
++      return;
++    }
++    if (
++      event.ctrlKey &&
++      !event.metaKey &&
++      !event.altKey &&
++      !event.shiftKey &&
++      !(event.target instanceof Element && event.target.closest(".xterm"))
++    ) {
++      const key = event.key.toLowerCase();
++      if (key === "w") {
++        armedUntil = performance.now() + PREFIX_TIMEOUT_MS;
++        consume(event);
++        return;
++      }
++      const ctrlDirection = CTRL_DIRECTIONS[key];
++      if (ctrlDirection) {
++        moveWorkspaceFocusToward(ctrlDirection);
++        consume(event);
++      }
++    }
++  };
++  const onEscapeKeyDown = (event: KeyboardEvent) => {
++    if (
++      !isVimEnabled() ||
++      event.defaultPrevented ||
++      event.isComposing ||
++      event.key !== "Escape" ||
++      event.ctrlKey ||
++      event.metaKey ||
++      event.altKey ||
++      event.shiftKey
++    )
++      return;
++    const target = event.target instanceof Element ? event.target : doc.activeElement;
++    if (!target || target.closest(ESCAPE_IGNORE_SELECTOR)) return;
++    const area = target.closest<HTMLElement>("[data-workspace-area]");
++    if (!area || area.dataset.workspaceArea === "composer" || area.dataset.workspaceArea === "terminal")
++      return;
++    if (!doc.querySelector('[data-workspace-area="composer"]')) return;
++    requestWorkspaceFocus({ area: "composer" });
++    event.preventDefault();
++  };
++  doc.addEventListener("keydown", onKeyDown, true);
++  doc.addEventListener("keydown", onEscapeKeyDown, false);
++  return () => {
++    doc.removeEventListener("keydown", onKeyDown, true);
++    doc.removeEventListener("keydown", onEscapeKeyDown, false);
++  };
++}
+diff --git a/apps/web/src/lib/workspaceFocus.ts b/apps/web/src/lib/workspaceFocus.ts
+index 3479ed95f7..337c74f306 100644
+--- a/apps/web/src/lib/workspaceFocus.ts
++++ b/apps/web/src/lib/workspaceFocus.ts
+@@ -23,6 +23,8 @@ export function workspaceAreaProps(name: string, order: number, label?: string)
+   } as const;
+ }
+ 
++export type WorkspaceFocusDirection = "left" | "right" | "up" | "down";
++
+ export interface WorkspaceFocusTarget {
+   area: string;
+   selector?: string;
+@@ -256,7 +258,8 @@ export function createWorkspaceFocusController(doc: Document) {
+     }
+     return focusArea(area, restore, true, keepScroll);
+   };
+-  const move = (direction: 1 | -1, fromArea?: string, closingPalette = false) => {
++  /** Visible areas in cycle order, or null while a modal or focused popup holds focus. */
++  const reachableAreas = (closingPalette = false) => {
+     // HTML context menus close on blur, unlike modal dialogs and Base UI popups.
+     dismissContextMenu(false);
+     // A palette closes before running its command. Other popups keep their focus boundary.
+@@ -281,17 +284,20 @@ export function createWorkspaceFocusController(doc: Document) {
+           isWorkspaceElementVisible(boundary),
+       )
+     )
+-      return false;
++      return null;
+     const order = (area: HTMLElement) => Number(area.dataset.workspaceOrder);
+     // Nested areas, like a side chat's in the panel, take their outer area's place in the cycle.
+     const place = (area: HTMLElement): number => {
+       const outer = area.parentElement?.closest<HTMLElement>(AREA_SELECTOR);
+       return outer ? place(outer) : order(area);
+     };
+-    const areas = Array.from((appModal ?? doc).querySelectorAll<HTMLElement>(AREA_SELECTOR))
++    return Array.from((appModal ?? doc).querySelectorAll<HTMLElement>(AREA_SELECTOR))
+       .filter(isWorkspaceElementVisible)
+       .sort((left, right) => place(left) - place(right) || order(left) - order(right));
+-    if (areas.length === 0) return false;
++  };
++  const move = (direction: 1 | -1, fromArea?: string, closingPalette = false) => {
++    const areas = reachableAreas(closingPalette);
++    if (!areas || areas.length === 0) return false;
+     const activeArea = doc.activeElement?.closest<HTMLElement>(AREA_SELECTOR);
+     const currentId = fromArea ?? activeArea?.dataset.workspaceArea ?? lastArea;
+     // A side chat nests areas with the main chat's names, so prefer the focused element.
+@@ -309,6 +315,37 @@ export function createWorkspaceFocusController(doc: Document) {
+     const area = areas[index]!;
+     return focusArea(area, true, false);
+   };
++  // Like Vim's Ctrl-W h/j/k/l: the nearest visible area whose centre lies that way.
++  const moveToward = (direction: WorkspaceFocusDirection) => {
++    const areas = reachableAreas();
++    if (!areas || areas.length === 0) return false;
++    const current =
++      doc.activeElement?.closest<HTMLElement>(AREA_SELECTOR) ??
++      areas.find((area) => area.dataset.workspaceArea === lastArea);
++    if (!current) return focusArea(areas[0]!, true, false);
++    const centre = (element: HTMLElement) => {
++      const rect = element.getBoundingClientRect();
++      return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
++    };
++    const from = centre(current);
++    const horizontal = direction === "left" || direction === "right";
++    const sign = direction === "left" || direction === "up" ? -1 : 1;
++    let best: HTMLElement | undefined;
++    let bestScore = Infinity;
++    for (const area of areas) {
++      if (area === current) continue;
++      const to = centre(area);
++      const primary = (horizontal ? to.x - from.x : to.y - from.y) * sign;
++      const secondary = Math.abs(horizontal ? to.y - from.y : to.x - from.x);
++      if (primary <= 1) continue;
++      const score = primary + secondary * 2;
++      if (score < bestScore) {
++        best = area;
++        bestScore = score;
++      }
++    }
++    return best ? focusArea(best, true, false) : false;
++  };
+ 
+   // Focus that drops to the body because its element was hidden, made inert, disabled, or removed
+   // returns to a remounted control, else its area, or the composer for a finished timeline prompt.
+@@ -435,6 +472,10 @@ export function createWorkspaceFocusController(doc: Document) {
+       cancelRequest();
+       return move(direction, fromArea, closingPalette);
+     },
++    moveToward: (direction: WorkspaceFocusDirection) => {
++      cancelRequest();
++      return moveToward(direction);
++    },
+     focus,
+     request,
+     dispose: () => {
+@@ -501,6 +542,14 @@ export function moveWorkspaceFocus(direction: 1 | -1, fromArea?: string, doc?: D
+   return controllerOf(doc)?.move(direction, fromArea) ?? false;
+ }
+ 
++/** Moves to the nearest visible area in a direction, like Vim's Ctrl-W h/j/k/l. */
++export function moveWorkspaceFocusToward(
++  direction: WorkspaceFocusDirection,
++  doc?: Document,
++): boolean {
++  return controllerOf(doc)?.moveToward(direction) ?? false;
++}
++
+ /** Explicit user actions request focus after React has committed the destination. */
+ export function requestWorkspaceFocus(target: WorkspaceFocusTarget, doc?: Document) {
+   focusRequestVersion++;
