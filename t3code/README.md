@@ -11,9 +11,9 @@ Custom Neovim themes, keybindings, and web frontend patch for T3 Code:
 - `profiles-animation.patch` — Distance-scaled horizontal `translateX` animation for Sidebar Profiles.
 - `profiles-icons.patch` — Icon picker for Sidebar Profiles.
 - `sidebar-status.patch` — Status tools for the sidebar (needs the three patches above):
-  - Toggle between project folders and status groups (Needs you, Failed, Working, Waiting, Done, Idle).
+  - Toggle between project folders and status groups with `Cmd+Opt+G` (Needs you, Failed, Working, Waiting, Done, Idle).
   - Sort menu: recent activity, newest first, oldest first.
-  - Toggle between detailed rows and quiet rows: one line with the project icon, title, and time or status icon.
+  - Toggle between detailed rows and quiet rows with `Cmd+Opt+R`: one line with the project icon, title, and time or status icon.
   - Each profile remembers its own view, sort, row style and collapsed groups.
   - `]a` / `[a` opens the next / previous thread that needs you, failed, or finished unread.
   - Thread counts in the statusline; clicking one opens the next thread in that status.
