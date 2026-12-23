@@ -1,0 +1,921 @@
+diff --git a/apps/web/src/components/Sidebar.tsx b/apps/web/src/components/Sidebar.tsx
+index bd573ed81c..fe2bdf6972 100644
+--- a/apps/web/src/components/Sidebar.tsx
++++ b/apps/web/src/components/Sidebar.tsx
+@@ -144,6 +144,7 @@ import { useProjectPin } from "../hooks/useProjectGroupUpdate";
+ import { useSidebarProjectGroups } from "../hooks/useSidebarProjectGroups";
+ import { isCommandPaletteOpen, openCommandPalette } from "../commandPaletteBus";
+ import { registerAdvanceToNextThread } from "../advanceToNextThread";
++import { usePublishThreadStatuses } from "../threadStatusJump";
+ import { registerSettleAndAdvance, registerSnoozeAndAdvance } from "../settleAndAdvance";
+ import { resolveThreadActionProjectRef, startNewThreadFromContext } from "../lib/chatThreadActions";
+ import { useClientSettings } from "../hooks/useSettings";
+@@ -273,6 +274,15 @@ import { isSidebarUtilityPage } from "./sidebar/mainAppLocation";
+ import { onNavigationBlocked } from "../lib/navigationBlockers";
+ import { restoreFocusOnThreadReenter } from "../lib/terminalFocus";
+ import { SidebarThreadHeader } from "./sidebar/SidebarThreadHeader";
++import { SidebarStatusGroupHeader, SidebarViewControls } from "./sidebar/SidebarViewControls";
++import {
++  groupSidebarThreadsByStatus,
++  SIDEBAR_SORT_KEY,
++  SIDEBAR_VIEW_KEY,
++  SidebarSort,
++  SidebarView,
++  sortSidebarThreads,
++} from "./sidebar/sidebarView.logic";
+ import { SidebarProjectScopeMenu } from "./sidebar/SidebarProjectScopeMenu";
+ import {
+   type ProfileBadge,
+@@ -542,6 +552,11 @@ function useSidebarThreads(input: {
+   readonly folderGroups: readonly SidebarProjectSnapshot[] | null;
+   // Keeps folders with no active threads, so a project the user filtered to or pinned can start one.
+   readonly keepEmptyFolders: (group: SidebarProjectSnapshot) => boolean;
++  /** Folds active threads by status instead, whether or not project folders are on. */
++  readonly groupByStatus: boolean;
++  /** Orders the threads inside folders. */
++  readonly sort: SidebarSort;
++  readonly lastVisitedAtOf: (thread: EnvironmentThreadShell) => string | undefined;
+ }) {
+   const {
+     projectScopeKey,
+@@ -555,11 +570,14 @@ function useSidebarThreads(input: {
+     departingThreadKey,
+     folderGroups,
+     keepEmptyFolders: keepEmpty,
++    groupByStatus,
++    sort,
++    lastVisitedAtOf,
+   } = input;
++  const hasFolders = groupByStatus || folderGroups !== null;
+   const shelfRouteThreadKey = routeRowThreadKey === departingThreadKey ? null : routeRowThreadKey;
+   // Folders already separate the work, so boring mode has no Working shelf.
+-  const workingShelfEnabled =
+-    useClientSettings((s) => s.sidebarWorkingShelfEnabled) && folderGroups === null;
++  const workingShelfEnabled = useClientSettings((s) => s.sidebarWorkingShelfEnabled) && !hasFolders;
+   const inboxReturnsVersion = useSyncExternalStore(
+     inboxReturns.subscribe,
+     inboxReturns.getSnapshot,
+@@ -605,7 +623,7 @@ function useSidebarThreads(input: {
+     connectedEnvironmentIds,
+     optimisticDrop,
+     workingShelfEnabled,
+-    sortActiveBySend: folderGroups !== null,
++    sortActiveBySend: hasFolders,
+     clockKey: `${snoozeWakeClock}:${inboxReturnsVersion}`,
+   });
+ 
+@@ -644,22 +662,45 @@ function useSidebarThreads(input: {
+     visibleSnoozedThreads,
+     visibleWorkingThreads,
+   } = shelves;
++  const sortedActiveThreads = hasFolders ? sortSidebarThreads(activeThreads, sort) : activeThreads;
++  const folders = groupByStatus
++    ? groupSidebarThreadsByStatus(sortedActiveThreads, lastVisitedAtOf).map((folder) => ({
++        key: `status:${folder.status}`,
++        expansionKeys: [`status:${folder.status}`],
++        group: null,
++        status: folder.status,
++        threads: folder.threads,
++      }))
++    : folderGroups === null
++      ? null
++      : groupSidebarThreadsByProject(folderGroups, sortedActiveThreads, keepEmpty).map(
++          (folder) => ({
++            key: folder.group.projectKey,
++            expansionKeys: sidebarFolderExpansionKeys(folder.group),
++            group: folder.group,
++            status: null,
++            threads: folder.threads,
++          }),
++        );
+   const projectFolders =
+-    folderGroups === null
++    folders === null
+       ? null
+-      : groupSidebarThreadsByProject(folderGroups, activeThreads, keepEmpty).map((folder) => {
+-          const collapsed = !resolveProjectExpanded(
+-            projectExpandedById,
+-            sidebarFolderExpansionKeys(folder.group),
+-          );
+-          const showAll = !collapsed && showAllFolderKeys.has(folder.group.projectKey);
++      : folders.map((folder) => {
++          const collapsed = !resolveProjectExpanded(projectExpandedById, folder.expansionKeys);
++          const showAll = !collapsed && showAllFolderKeys.has(folder.key);
+           // A closed folder previews nothing; either way the open thread stays listed.
+-          const previewCount = collapsed ? 0 : PROJECT_FOLDER_PREVIEW_COUNT;
++          // Of the status groups, only the idle backlog is cut short.
++          const previewCount = collapsed
++            ? 0
++            : folder.status === null || folder.status === "idle"
++              ? PROJECT_FOLDER_PREVIEW_COUNT
++              : folder.threads.length;
+           const tail = folder.threads.slice(previewCount);
+           const hidden = tail.filter((thread) => threadShellKey(thread) !== routeRowThreadKey);
+           const listsAll = showAll || hidden.length === 0;
+           return {
+-            group: folder.group,
++            ...folder,
++            count: folder.threads.length,
+             collapsed,
+             threads: listsAll
+               ? folder.threads
+@@ -671,6 +712,8 @@ function useSidebarThreads(input: {
+             canShowLess: showAll && hidden.length > 0,
+           };
+         });
++  const toggleFolder = (keys: readonly string[]) =>
++    setProjectExpanded(keys, !resolveProjectExpanded(projectExpandedById, keys));
+   const orderedThreads = [
+     ...pinnedThreads,
+     ...(projectFolders === null
+@@ -721,14 +764,13 @@ function useSidebarThreads(input: {
+     workingShelfExpanded,
+     toggleWorkingShelf: () => setWorkingShelfExpanded((value) => !value),
+     projectFolders,
+-    toggleProjectFolder: (group: SidebarProjectSnapshot) => {
+-      const keys = sidebarFolderExpansionKeys(group);
+-      setProjectExpanded(keys, !resolveProjectExpanded(projectExpandedById, keys));
+-    },
+-    toggleProjectFolderShowAll: (projectKey: string) =>
++    toggleFolder,
++    toggleProjectFolder: (group: SidebarProjectSnapshot) =>
++      toggleFolder(sidebarFolderExpansionKeys(group)),
++    toggleProjectFolderShowAll: (folderKey: string) =>
+       setShowAllFolderKeys((current) => {
+         const next = new Set(current);
+-        if (!next.delete(projectKey)) next.add(projectKey);
++        if (!next.delete(folderKey)) next.add(folderKey);
+         return next;
+       }),
+     renderedSettledThreads,
+@@ -1113,6 +1155,14 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+     },
+   });
+   const boringSidebarEnabled = useClientSettings((settings) => settings.boringSidebarEnabled);
++  const [sidebarView, setSidebarView] = useLocalStorage(SIDEBAR_VIEW_KEY, "default", SidebarView);
++  const [sidebarSort, setSidebarSort] = useLocalStorage(SIDEBAR_SORT_KEY, "recent", SidebarSort);
++  const groupByStatus = sidebarView === "status";
++  const lastVisitedAtOf = (thread: EnvironmentThreadShell) =>
++    resolveThreadLastVisitedAt(
++      thread.lastVisitedAt,
++      threadLastVisitedAtById[threadShellKey(thread)],
++    );
+   const manualProjectOrder = useClientSettings(
+     (settings) => settings.sidebarProjectSortOrder === "manual",
+   );
+@@ -1511,6 +1561,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+     workingShelfExpanded,
+     toggleWorkingShelf,
+     projectFolders,
++    toggleFolder,
+     toggleProjectFolder,
+     toggleProjectFolderShowAll,
+     renderedSettledThreads,
+@@ -1545,6 +1596,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+     keepEmptyFolders: (group) =>
+       (activeProfile === null && scopedProjectGroups.length > 0) ||
+       (group.pinned && !group.archived),
++    groupByStatus,
++    sort: sidebarSort,
++    lastVisitedAtOf,
+   });
+ 
+   const setThreadGroups = useSetThreadGroups();
+@@ -1715,6 +1769,20 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+     });
+   };
+ 
++  usePublishThreadStatuses({
++    keysByStatus: Object.fromEntries(
++      groupSidebarThreadsByStatus(
++        [...pinnedThreads, ...activeThreads, ...workingThreads],
++        lastVisitedAtOf,
++      ).map((group) => [group.status, group.threads.map(threadShellKey)]),
++    ),
++    currentKey: () => routeRowThreadKey,
++    open: (threadKey) => {
++      const ref = parseScopedThreadKey(threadKey);
++      if (ref) void navigateToThread(ref);
++    },
++  });
++
+   const navigateToDraft = (draftId: DraftId, state?: HistoryState) => {
+     clearSelection();
+     if (isMobile) {
+@@ -2612,7 +2680,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+     projectFolders
+       ?.map(
+         (folder) =>
+-          `${folder.group.projectKey}:${folder.canShowLess}:${folder.threads.map(threadShellKey).join(",")}`,
++          `${folder.key}:${folder.canShowLess}:${folder.threads.map(threadShellKey).join(",")}`,
+       )
+       .join("\n") ?? "",
+     draftIds.join("\n"),
+@@ -3805,6 +3873,15 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+           >
+             <SidebarThreadHeader
+               hasProjects={projects.length > 0 || excludedIds.length > 0}
++              viewControls={
++                <SidebarViewControls
++                  groupByStatus={groupByStatus}
++                  projectFoldersEnabled={boringSidebarEnabled}
++                  onToggleGroupByStatus={() => setSidebarView(groupByStatus ? "default" : "status")}
++                  sort={groupByStatus || boringSidebarEnabled ? sidebarSort : null}
++                  onChangeSort={setSidebarSort}
++                />
++              }
+               projectScope={
+                 <SidebarProjectScopeMenu
+                   environments={environments}
+@@ -4125,7 +4202,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+                       const outline = outlines.get(threadKey);
+                       const rowVariant = outline
+                         ? "outline"
+-                        : folderRow
++                        : folderRow && !groupByStatus
+                           ? folderRowsMultiline
+                             ? "folder-multiline"
+                             : "folder"
+@@ -4352,38 +4429,46 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+                       }
+                       if (projectFolders !== null && item.marker === "active-placeholder") {
+                         for (const folder of projectFolders) {
+-                          const folderRow = sidebarFolderRowId(folder.group.projectKey);
++                          const folderRow = sidebarFolderRowId(folder.key);
+                           const showMore = !folder.collapsed && folder.hiddenThreads.length > 0;
+                           items.push(
+-                            <SidebarProjectFolderHeader
+-                              key={`project-folder:${folder.group.projectKey}`}
+-                              group={folder.group}
+-                              collapsed={folder.collapsed}
+-                              hiddenThreads={folder.hiddenThreads}
+-                              onDragProject={manualProjectOrder ? setDraggedProjectKey : undefined}
+-                              draggedProject={draggedProject}
+-                              onDropProject={dropProject}
+-                              onToggle={toggleProjectFolder}
+-                              onNewThread={startThreadInProjectFolder}
+-                              onContextMenu={handleProjectFolderContextMenu}
+-                            />,
++                            folder.group === null ? (
++                              <SidebarStatusGroupHeader
++                                key={`status-group:${folder.key}`}
++                                status={folder.status}
++                                rowId={folderRow}
++                                count={folder.count}
++                                collapsed={folder.collapsed}
++                                onToggle={() => toggleFolder(folder.expansionKeys)}
++                              />
++                            ) : (
++                              <SidebarProjectFolderHeader
++                                key={`project-folder:${folder.key}`}
++                                group={folder.group}
++                                collapsed={folder.collapsed}
++                                hiddenThreads={folder.hiddenThreads}
++                                onDragProject={
++                                  manualProjectOrder ? setDraggedProjectKey : undefined
++                                }
++                                draggedProject={draggedProject}
++                                onDropProject={dropProject}
++                                onToggle={toggleProjectFolder}
++                                onNewThread={startThreadInProjectFolder}
++                                onContextMenu={handleProjectFolderContextMenu}
++                              />
++                            ),
+                           );
+                           for (const thread of folder.threads) {
+                             items.push(renderThreadRow(thread, "active", folderRow));
+                           }
+                           if (showMore || folder.canShowLess) {
+                             items.push(
+-                              <li
+-                                key={`project-folder-more:${folder.group.projectKey}`}
+-                                className="list-none"
+-                              >
++                              <li key={`project-folder-more:${folder.key}`} className="list-none">
+                                 <button
+                                   type="button"
+                                   data-sidebar-row={`${folderRow}:more`}
+                                   data-sidebar-parent={folderRow}
+-                                  onClick={() =>
+-                                    toggleProjectFolderShowAll(folder.group.projectKey)
+-                                  }
++                                  onClick={() => toggleProjectFolderShowAll(folder.key)}
+                                   className={REVEAL_ROW_CLASS_NAME}
+                                 >
+                                   <ChevronDownIcon
+diff --git a/apps/web/src/components/chat/VimStatusLine.tsx b/apps/web/src/components/chat/VimStatusLine.tsx
+index ddc1a4dd10..3079b3ec60 100644
+--- a/apps/web/src/components/chat/VimStatusLine.tsx
++++ b/apps/web/src/components/chat/VimStatusLine.tsx
+@@ -2,7 +2,10 @@ import { GitBranchIcon } from "lucide-react";
+ 
+ import { toggleVimEnabled, useVimEnabled, useVimMode } from "~/composer-vim";
+ import { cn } from "~/lib/utils";
++import { jumpToThreadByStatus, useThreadStatusStore } from "~/threadStatusJump";
+ import type { SessionPhase } from "~/types";
++import { useStatusGroupPresentation } from "../sidebar/ThreadStatusGroup";
++import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+ 
+ const MODE_LABEL = { normal: "NORMAL", insert: "INSERT", visual: "VISUAL" } as const;
+ 
+@@ -12,6 +15,41 @@ const MODE_CLASS = {
+   visual: "bg-warning text-primary-foreground",
+ } as const;
+ 
++const COUNTED_STATUSES = ["needs-you", "failed", "working", "done"] as const;
++
++/** How many threads are in each busy status. A count opens the next thread in it. */
++function ThreadStatusCounts() {
++  const keysByStatus = useThreadStatusStore((store) => store.keysByStatus);
++  const present = useStatusGroupPresentation();
++  return COUNTED_STATUSES.map((status) => {
++    const count = keysByStatus[status]?.length ?? 0;
++    if (count === 0) return null;
++    const { label, icon, className } = present(status);
++    return (
++      <SharedTooltipTrigger
++        key={status}
++        label={label}
++        render={
++          <button
++            type="button"
++            data-vim-statusline-section
++            aria-label={`${label}: ${count}`}
++            onMouseDown={(event) => event.preventDefault()}
++            onClick={() => jumpToThreadByStatus(1, [status])}
++            className={cn(
++              "flex shrink-0 cursor-pointer items-center gap-1 px-2 tabular-nums hover:opacity-80",
++              className,
++            )}
++          />
++        }
++      >
++        {icon}
++        {count}
++      </SharedTooltipTrigger>
++    );
++  });
++}
++
+ /** A lualine-style status line under the composer: mode, branch, project, model and state. */
+ export function VimStatusLine(props: {
+   branch: string | null | undefined;
+@@ -54,6 +92,7 @@ export function VimStatusLine(props: {
+         </span>
+       ) : null}
+       <span className="flex-1" />
++      <ThreadStatusCounts />
+       <span data-vim-statusline-section className="min-w-0 truncate px-2">
+         {props.model}
+       </span>
+diff --git a/apps/web/src/components/sidebar/SidebarThreadHeader.tsx b/apps/web/src/components/sidebar/SidebarThreadHeader.tsx
+index 675cef461b..4fc1552de2 100644
+--- a/apps/web/src/components/sidebar/SidebarThreadHeader.tsx
++++ b/apps/web/src/components/sidebar/SidebarThreadHeader.tsx
+@@ -17,6 +17,7 @@ import { textDirection } from "~/textDirection";
+ export interface SidebarThreadHeaderProps {
+   hasProjects: boolean;
+   projectScope: ReactNode;
++  viewControls: ReactNode;
+   onNewThread: (event: ReactMouseEvent) => void;
+   newThreadDisabled: boolean;
+   newThreadShortcutLabel: string | null | undefined;
+@@ -36,6 +37,7 @@ export interface SidebarThreadHeaderProps {
+ export function SidebarThreadHeader({
+   hasProjects,
+   projectScope,
++  viewControls,
+   onNewThread,
+   newThreadDisabled,
+   newThreadShortcutLabel,
+@@ -103,6 +105,7 @@ export function SidebarThreadHeader({
+         ) : null}
+       </div>
+       <div className="flex shrink-0 items-center">
++        {hasProjects ? viewControls : null}
+         {hasProjects ? projectScope : null}
+         <SidebarHeaderIconButton
+           label={gt`New thread`}
+diff --git a/apps/web/src/components/sidebar/SidebarViewControls.tsx b/apps/web/src/components/sidebar/SidebarViewControls.tsx
+new file mode 100644
+index 0000000000..fa3c07359e
+--- /dev/null
++++ b/apps/web/src/components/sidebar/SidebarViewControls.tsx
+@@ -0,0 +1,90 @@
++import { useGT } from "gt-react";
++import {
++  ActivityIcon,
++  ArrowDownNarrowWideIcon,
++  ArrowUpDownIcon,
++  ArrowUpNarrowWideIcon,
++  ListIcon,
++  ListTreeIcon,
++} from "lucide-react";
++
++import { cn } from "~/lib/utils";
++import { CollapsibleSectionHeader } from "../ui/collapsible-section-header";
++import { Menu, MenuPopup, MenuRadioGroup, MenuRadioItem, MenuTrigger } from "../ui/menu";
++import { SidebarHeaderIconButton } from "./SidebarThreadHeader";
++import { useStatusGroupPresentation } from "./ThreadStatusGroup";
++import type { SidebarSort, SidebarStatusGroup } from "./sidebarView.logic";
++
++const SORT_ICONS = {
++  recent: ArrowUpDownIcon,
++  newest: ArrowDownNarrowWideIcon,
++  oldest: ArrowUpNarrowWideIcon,
++} as const;
++
++export function SidebarViewControls(props: {
++  readonly groupByStatus: boolean;
++  /** Whether leaving the status view returns to project folders or the plain list. */
++  readonly projectFoldersEnabled: boolean;
++  readonly onToggleGroupByStatus: () => void;
++  /** Null hides the sort menu: the plain list is ordered by hand. */
++  readonly sort: SidebarSort | null;
++  readonly onChangeSort: (sort: SidebarSort) => void;
++}) {
++  const gt = useGT();
++  const SortIcon = SORT_ICONS[props.sort ?? "recent"];
++  // The button shows the view it switches to, not the current one.
++  const nextView = !props.groupByStatus
++    ? { label: gt`Group by status`, icon: <ActivityIcon /> }
++    : props.projectFoldersEnabled
++      ? { label: gt`Group by project`, icon: <ListTreeIcon /> }
++      : { label: gt`Show as list`, icon: <ListIcon /> };
++  return (
++    <>
++      <SidebarHeaderIconButton label={nextView.label} onClick={props.onToggleGroupByStatus}>
++        {nextView.icon}
++      </SidebarHeaderIconButton>
++      {props.sort === null ? null : (
++        <Menu>
++          <MenuTrigger render={<SidebarHeaderIconButton label={gt`Sort threads`} />}>
++            <SortIcon className={cn(props.sort !== "recent" && "text-primary!")} />
++          </MenuTrigger>
++          <MenuPopup align="end">
++            <MenuRadioGroup
++              value={props.sort}
++              onValueChange={(value) => props.onChangeSort(value as SidebarSort)}
++            >
++              <MenuRadioItem value="recent">{gt`Recent activity`}</MenuRadioItem>
++              <MenuRadioItem value="newest">{gt`Newest first`}</MenuRadioItem>
++              <MenuRadioItem value="oldest">{gt`Oldest first`}</MenuRadioItem>
++            </MenuRadioGroup>
++          </MenuPopup>
++        </Menu>
++      )}
++    </>
++  );
++}
++
++export function SidebarStatusGroupHeader(props: {
++  readonly status: SidebarStatusGroup;
++  readonly rowId: string;
++  readonly count: number;
++  readonly collapsed: boolean;
++  readonly onToggle: () => void;
++}) {
++  const { label, icon, className } = useStatusGroupPresentation()(props.status);
++  return (
++    <li data-testid={`sidebar-status-${props.status}`} className="mt-2 list-none first:mt-0">
++      <CollapsibleSectionHeader
++        data-sidebar-row={props.rowId}
++        onClick={props.onToggle}
++        expanded={!props.collapsed}
++        accessory={<span className="font-normal tabular-nums">{props.count}</span>}
++      >
++        <span className={cn("inline-flex items-center gap-1.5", className)}>
++          {icon}
++          {label}
++        </span>
++      </CollapsibleSectionHeader>
++    </li>
++  );
++}
+diff --git a/apps/web/src/components/sidebar/ThreadStatusGroup.tsx b/apps/web/src/components/sidebar/ThreadStatusGroup.tsx
+new file mode 100644
+index 0000000000..f01f8e98f2
+--- /dev/null
++++ b/apps/web/src/components/sidebar/ThreadStatusGroup.tsx
+@@ -0,0 +1,39 @@
++import { useGT } from "gt-react";
++import type { ComponentProps } from "react";
++
++import { TopStatusIcon } from "./SidebarThreadRow";
++import type { SidebarStatusGroup } from "./sidebarView.logic";
++
++const STATUS_ICONS: Record<
++  Exclude<SidebarStatusGroup, "idle">,
++  { icon: ComponentProps<typeof TopStatusIcon>["icon"]; className: string }
++> = {
++  "needs-you": { icon: "action", className: "text-indigo-600 dark:text-indigo-300" },
++  failed: { icon: "failed", className: "text-error-foreground" },
++  working: { icon: "working", className: "text-info-foreground" },
++  waiting: { icon: "waiting", className: "text-muted-foreground" },
++  done: { icon: "done", className: "text-success-foreground" },
++};
++
++/** How a status group reads wherever it is shown. Idle has no icon. */
++export function useStatusGroupPresentation() {
++  const gt = useGT();
++  const labels: Record<SidebarStatusGroup, string> = {
++    "needs-you": gt({
++      context: "thread status: the agent waits until the user does something outside the thread",
++    })`Needs you`,
++    failed: gt({ context: "thread status" })`Failed`,
++    working: gt({ context: "thread status" })`Working`,
++    waiting: gt({ context: "thread status" })`Waiting`,
++    done: gt({ context: "thread status" })`Done`,
++    idle: gt({ context: "thread status" })`Idle`,
++  };
++  return (status: SidebarStatusGroup) => {
++    const icon = status === "idle" ? null : STATUS_ICONS[status];
++    return {
++      label: labels[status],
++      className: icon?.className,
++      icon: icon ? <TopStatusIcon icon={icon.icon} /> : null,
++    };
++  };
++}
+diff --git a/apps/web/src/components/sidebar/sidebarView.logic.test.ts b/apps/web/src/components/sidebar/sidebarView.logic.test.ts
+new file mode 100644
+index 0000000000..032c82cdc1
+--- /dev/null
++++ b/apps/web/src/components/sidebar/sidebarView.logic.test.ts
+@@ -0,0 +1,56 @@
++import { describe, expect, it } from "vite-plus/test";
++
++import { groupSidebarThreadsByStatus, sortSidebarThreads } from "./sidebarView.logic";
++
++type StatusThread = Parameters<typeof groupSidebarThreadsByStatus>[0][number];
++
++const thread = (id: string, patch: object = {}) =>
++  ({
++    id,
++    hasPendingApprovals: false,
++    hasPendingUserInput: false,
++    pendingSubagentRequest: null,
++    runtime: null,
++    latestRun: null,
++    ...patch,
++  }) as unknown as StatusThread & { id: string };
++const completed = {
++  latestRun: { status: "completed", completedAt: "2026-12-02T00:00:00.000Z" },
++};
++
++describe("groupSidebarThreadsByStatus", () => {
++  it("lists what needs the user first and splits unread results from idle threads", () => {
++    const groups = groupSidebarThreadsByStatus(
++      [
++        thread("read", completed),
++        thread("unread", completed),
++        thread("running", { runtime: { status: "running" } }),
++        thread("background", { runtime: { status: "idle" } }),
++        thread("failed", { runtime: { status: "failed" } }),
++        thread("approval", { hasPendingApprovals: true, runtime: { status: "running" } }),
++        thread("reconnecting", {
++          runtime: { status: "running" },
++          connectionPhase: "reconnecting",
++        }),
++      ],
++      ({ id }) => (id === "read" ? "2026-12-03T00:00:00.000Z" : "2026-12-01T00:00:00.000Z"),
++    );
++    expect(groups.map((group) => [group.status, group.threads.map(({ id }) => id)])).toEqual([
++      ["needs-you", ["approval"]],
++      ["failed", ["failed"]],
++      ["working", ["running", "reconnecting"]],
++      ["waiting", ["background"]],
++      ["done", ["unread"]],
++      ["idle", ["read"]],
++    ]);
++  });
++});
++
++it("sorts by creation date both ways and leaves the recent order alone", () => {
++  const threads = ["2026-12-02", "2026-12-03", "2026-12-01"].map((createdAt) => ({ createdAt }));
++  const order = (sort: "recent" | "newest" | "oldest") =>
++    sortSidebarThreads(threads, sort).map(({ createdAt }) => createdAt);
++  expect(order("recent")).toEqual(["2026-12-02", "2026-12-03", "2026-12-01"]);
++  expect(order("newest")).toEqual(["2026-12-03", "2026-12-02", "2026-12-01"]);
++  expect(order("oldest")).toEqual(["2026-12-01", "2026-12-02", "2026-12-03"]);
++});
+diff --git a/apps/web/src/components/sidebar/sidebarView.logic.ts b/apps/web/src/components/sidebar/sidebarView.logic.ts
+new file mode 100644
+index 0000000000..752a708428
+--- /dev/null
++++ b/apps/web/src/components/sidebar/sidebarView.logic.ts
+@@ -0,0 +1,74 @@
++import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
++import {
++  hasUnseenCompletion,
++  resolveThreadListRowStatus,
++} from "@t3tools/client-runtime/state/thread-status";
++import * as Schema from "effect/Schema";
++
++/** "default" is the stock sidebar; "status" folds active threads by what they are doing. */
++export const SidebarView = Schema.Literals(["default", "status"]);
++/** "recent" is the stock order, by the user's latest message; the others go by creation date. */
++export const SidebarSort = Schema.Literals(["recent", "newest", "oldest"]);
++export type SidebarSort = typeof SidebarSort.Type;
++
++export const SIDEBAR_VIEW_KEY = "t3code:sidebar:view";
++export const SIDEBAR_SORT_KEY = "t3code:sidebar:sort";
++
++/** In list order: what needs the user comes first. */
++const SIDEBAR_STATUS_GROUPS = [
++  "needs-you",
++  "failed",
++  "working",
++  "waiting",
++  "done",
++  "idle",
++] as const;
++export type SidebarStatusGroup = (typeof SIDEBAR_STATUS_GROUPS)[number];
++
++type StatusThread = Parameters<typeof resolveThreadListRowStatus>[0];
++
++export function sidebarStatusGroupOf(thread: StatusThread): SidebarStatusGroup {
++  // A dropped connection keeps the last known status, so rows do not jump on each reconnect.
++  const status = resolveThreadListRowStatus({ ...thread, connectionPhase: undefined });
++  switch (status) {
++    case "approval":
++    case "input":
++    case "action":
++    case "request":
++      return "needs-you";
++    case "failed":
++    case "limited":
++      return "failed";
++    case "preparing":
++    case "working":
++      return "working";
++    case "waiting":
++      return "waiting";
++    default:
++      return hasUnseenCompletion(thread) ? "done" : "idle";
++  }
++}
++
++/** Status groups that have threads, in list order. Threads keep their input order. */
++export function groupSidebarThreadsByStatus<T extends StatusThread>(
++  threads: readonly T[],
++  lastVisitedAtOf: (thread: T) => string | undefined,
++): Array<{ status: SidebarStatusGroup; threads: T[] }> {
++  const groups = SIDEBAR_STATUS_GROUPS.map((status) => ({ status, threads: [] as T[] }));
++  for (const thread of threads) {
++    const status = sidebarStatusGroupOf({ ...thread, lastVisitedAt: lastVisitedAtOf(thread) });
++    groups.find((group) => group.status === status)!.threads.push(thread);
++  }
++  return groups.filter((group) => group.threads.length > 0);
++}
++
++export function sortSidebarThreads<T extends Pick<EnvironmentThreadShell, "createdAt">>(
++  threads: readonly T[],
++  sort: SidebarSort,
++): readonly T[] {
++  if (sort === "recent") return threads;
++  const direction = sort === "newest" ? -1 : 1;
++  return threads.toSorted(
++    (left, right) => direction * (Date.parse(left.createdAt) - Date.parse(right.createdAt)),
++  );
++}
+diff --git a/apps/web/src/composer-vim.ts b/apps/web/src/composer-vim.ts
+index bce55003c8..63ce1c1121 100644
+--- a/apps/web/src/composer-vim.ts
++++ b/apps/web/src/composer-vim.ts
+@@ -5,6 +5,8 @@ import { Plugin, PluginKey, TextSelection, type Transaction } from "@tiptap/pm/s
+ import { Decoration, DecorationSet, type EditorView } from "@tiptap/pm/view";
+ import { useSyncExternalStore } from "react";
+ 
++import { jumpToThreadByStatus } from "./threadStatusJump";
++
+ // Vim-style modal editing for the composer. Insert mode is the default, so typing works as
+ // usual; Escape enters normal mode. Enter, Tab and every Cmd/Alt shortcut pass through to the app.
+ 
+@@ -221,7 +223,7 @@ interface ViewState {
+   count: string;
+   operator: "d" | "c" | "y" | null;
+   blackHole: boolean;
+-  pending: "g" | "r" | "leader" | "leader-y" | "leader-w" | null;
++  pending: "g" | "r" | "[" | "]" | "leader" | "leader-y" | "leader-w" | null;
+   visualAnchor: number;
+   visualHead: number;
+   insertJAt: number;
+@@ -718,6 +720,11 @@ function handleNormalKey(view: EditorView, editor: Editor, event: KeyboardEvent)
+     resetPending(state);
+     return true;
+   }
++  if (state.pending === "[" || state.pending === "]") {
++    if (key === "a") jumpToThreadByStatus(state.pending === "]" ? 1 : -1);
++    resetPending(state);
++    return true;
++  }
+   if (state.pending === "g") {
+     state.pending = null;
+     if (key === "g") {
+@@ -887,7 +894,9 @@ function handleNormalKey(view: EditorView, editor: Editor, event: KeyboardEvent)
+       state.pending = "g";
+       return true;
+     case "r":
+-      state.pending = "r";
++    case "[":
++    case "]":
++      state.pending = key;
+       return true;
+     case "p":
+       paste(view, model, index, false);
+diff --git a/apps/web/src/lib/vimPaneNavigation.ts b/apps/web/src/lib/vimPaneNavigation.ts
+index 9c08cdc5a2..88171f0dc8 100644
+--- a/apps/web/src/lib/vimPaneNavigation.ts
++++ b/apps/web/src/lib/vimPaneNavigation.ts
+@@ -1,4 +1,5 @@
+ import { isVimEnabled } from "../composer-vim";
++import { jumpToThreadByStatus } from "../threadStatusJump";
+ import {
+   moveWorkspaceFocus,
+   moveWorkspaceFocusToward,
+@@ -32,10 +33,12 @@ const ESCAPE_IGNORE_SELECTOR =
+ /**
+  * Vim's window keys for workspace areas: Ctrl-h/j/k/l or Ctrl-W then h/j/k/l (or arrows) moves
+  * to the nearest area that way, Ctrl-W w/W cycles like F6, and Escape from another area returns
+- * focus to the composer. The terminal keeps Ctrl and Escape keys.
++ * focus to the composer. The terminal keeps Ctrl and Escape keys. Outside text fields, ]a and
++ * [a open the next and previous thread that needs attention; the composer handles its own.
+  */
+ export function startVimPaneNavigation(doc: Document): () => void {
+   let armedUntil = 0;
++  let bracket: { readonly step: 1 | -1; readonly until: number } | null = null;
+   const consume = (event: KeyboardEvent) => {
+     event.preventDefault();
+     event.stopPropagation();
+@@ -73,6 +76,32 @@ export function startVimPaneNavigation(doc: Document): () => void {
+       }
+     }
+   };
++  const onBracketKeyDown = (event: KeyboardEvent) => {
++    if (MODIFIERS.has(event.key)) return;
++    const armed = bracket;
++    bracket = null;
++    if (
++      !isVimEnabled() ||
++      event.defaultPrevented ||
++      event.isComposing ||
++      event.ctrlKey ||
++      event.metaKey ||
++      event.altKey ||
++      (event.target instanceof Element && event.target.closest(ESCAPE_IGNORE_SELECTOR))
++    )
++      return;
++    if (event.key === "]" || event.key === "[") {
++      bracket = {
++        step: event.key === "]" ? 1 : -1,
++        until: performance.now() + PREFIX_TIMEOUT_MS,
++      };
++    } else if (event.key === "a" && armed !== null && armed.until > performance.now()) {
++      jumpToThreadByStatus(armed.step);
++    } else {
++      return;
++    }
++    consume(event);
++  };
+   const onEscapeKeyDown = (event: KeyboardEvent) => {
+     if (
+       !isVimEnabled() ||
+@@ -88,16 +117,22 @@ export function startVimPaneNavigation(doc: Document): () => void {
+     const target = event.target instanceof Element ? event.target : doc.activeElement;
+     if (!target || target.closest(ESCAPE_IGNORE_SELECTOR)) return;
+     const area = target.closest<HTMLElement>("[data-workspace-area]");
+-    if (!area || area.dataset.workspaceArea === "composer" || area.dataset.workspaceArea === "terminal")
++    if (
++      !area ||
++      area.dataset.workspaceArea === "composer" ||
++      area.dataset.workspaceArea === "terminal"
++    )
+       return;
+     if (!doc.querySelector('[data-workspace-area="composer"]')) return;
+     requestWorkspaceFocus({ area: "composer" });
+     event.preventDefault();
+   };
+   doc.addEventListener("keydown", onKeyDown, true);
++  doc.addEventListener("keydown", onBracketKeyDown, true);
+   doc.addEventListener("keydown", onEscapeKeyDown, false);
+   return () => {
+     doc.removeEventListener("keydown", onKeyDown, true);
++    doc.removeEventListener("keydown", onBracketKeyDown, true);
+     doc.removeEventListener("keydown", onEscapeKeyDown, false);
+   };
+ }
+diff --git a/apps/web/src/threadStatusJump.test.ts b/apps/web/src/threadStatusJump.test.ts
+new file mode 100644
+index 0000000000..ddc41635ca
+--- /dev/null
++++ b/apps/web/src/threadStatusJump.test.ts
+@@ -0,0 +1,24 @@
++import { expect, it } from "vite-plus/test";
++
++import { resolveStatusJumpIndex } from "./threadStatusJump";
++
++it("walks the list both ways and wraps", () => {
++  const keys = ["a", "b", "c"];
++  expect(resolveStatusJumpIndex(keys, "a", null, 1)).toBe(1);
++  expect(resolveStatusJumpIndex(keys, "c", null, 1)).toBe(0);
++  expect(resolveStatusJumpIndex(keys, "a", null, -1)).toBe(2);
++  expect(resolveStatusJumpIndex(keys, "elsewhere", null, 1)).toBe(0);
++  expect(resolveStatusJumpIndex(keys, null, null, -1)).toBe(2);
++});
++
++it("continues from the place of a thread that left the list when it was opened", () => {
++  const last = { key: "done1", index: 1 };
++  expect(resolveStatusJumpIndex(["input", "done2"], "done1", last, 1)).toBe(1);
++  expect(resolveStatusJumpIndex(["input", "done2"], "done1", last, -1)).toBe(0);
++  expect(resolveStatusJumpIndex(["input"], "done1", last, 1)).toBe(0);
++});
++
++it("goes nowhere when nothing else matches", () => {
++  expect(resolveStatusJumpIndex([], "a", null, 1)).toBeNull();
++  expect(resolveStatusJumpIndex(["a"], "a", null, 1)).toBeNull();
++});
+diff --git a/apps/web/src/threadStatusJump.ts b/apps/web/src/threadStatusJump.ts
+new file mode 100644
+index 0000000000..e30dcf04bd
+--- /dev/null
++++ b/apps/web/src/threadStatusJump.ts
+@@ -0,0 +1,78 @@
++import { useEffect, useEffectEvent } from "react";
++import { create } from "zustand";
++
++import type { SidebarStatusGroup } from "./components/sidebar/sidebarView.logic";
++
++export type ThreadKeysByStatus = Partial<Record<SidebarStatusGroup, readonly string[]>>;
++
++/** What `]a` visits, in order. Working, waiting and idle threads need nothing from the user. */
++const ATTENTION_STATUSES = ["needs-you", "failed", "done"] as const;
++
++/** The mounted sidebar's unsettled threads by status. Read outside the sidebar for counts. */
++export const useThreadStatusStore = create<{ readonly keysByStatus: ThreadKeysByStatus }>(() => ({
++  keysByStatus: {},
++}));
++
++interface Navigator {
++  readonly currentKey: () => string | null;
++  readonly open: (threadKey: string) => void;
++}
++let navigator: Navigator | null = null;
++// Opening a failed or done thread marks it read, which takes it off the list. Its old place
++// says where the walk continues.
++let lastJump: { readonly key: string; readonly index: number } | null = null;
++
++/** Index of the thread `step` away from the current one, wrapping. Null when there is none. */
++export function resolveStatusJumpIndex(
++  keys: readonly string[],
++  currentKey: string | null,
++  last: { readonly key: string; readonly index: number } | null,
++  step: 1 | -1,
++): number | null {
++  if (keys.length === 0) return null;
++  const current = currentKey === null ? -1 : keys.indexOf(currentKey);
++  if (current >= 0) {
++    return keys.length === 1 ? null : (current + step + keys.length) % keys.length;
++  }
++  if (last !== null && last.key === currentKey) {
++    const next = step === 1 ? last.index : last.index - 1;
++    return (next + keys.length) % keys.length;
++  }
++  return step === 1 ? 0 : keys.length - 1;
++}
++
++export function jumpToThreadByStatus(
++  step: 1 | -1,
++  statuses: readonly SidebarStatusGroup[] = ATTENTION_STATUSES,
++): void {
++  if (navigator === null) return;
++  const { keysByStatus } = useThreadStatusStore.getState();
++  const keys = statuses.flatMap((status) => keysByStatus[status] ?? []);
++  const index = resolveStatusJumpIndex(keys, navigator.currentKey(), lastJump, step);
++  if (index === null) return;
++  const key = keys[index]!;
++  lastJump = { key, index };
++  navigator.open(key);
++}
++
++/** Publishes the sidebar's threads to the status line and the `]a` keys while it is mounted. */
++export function usePublishThreadStatuses(input: Navigator & { keysByStatus: ThreadKeysByStatus }) {
++  const currentKey = useEffectEvent(input.currentKey);
++  const open = useEffectEvent(input.open);
++  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers this sidebar as the module-level navigator
++  useEffect(() => {
++    const registered: Navigator = { currentKey: () => currentKey(), open: (key) => open(key) };
++    navigator = registered;
++    return () => {
++      if (navigator !== registered) return;
++      navigator = null;
++      useThreadStatusStore.setState({ keysByStatus: {} });
++    };
++  }, []);
++  // Streaming rebuilds the lists constantly; only a real change may wake subscribers.
++  const snapshot = JSON.stringify(input.keysByStatus);
++  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- publishes the lists to the composer status line, outside this tree
++  useEffect(() => {
++    useThreadStatusStore.setState({ keysByStatus: JSON.parse(snapshot) as ThreadKeysByStatus });
++  }, [snapshot]);
++}
