@@ -9,6 +9,12 @@ Custom Neovim themes, keybindings, and web frontend patch for T3 Code:
   - Pane navigation (`Ctrl+h/j/k/l`, `Ctrl+w` + `h/j/k/l/w/W`, `Esc` back to composer).
   - Sidebar Vim navigation (`j`/`k`/`h`/`l`/`g`/`G`).
 - `profiles-animation.patch` — Distance-scaled horizontal `translateX` animation for Sidebar Profiles.
+- `profiles-icons.patch` — Icon picker for Sidebar Profiles.
+- `sidebar-status.patch` — Status tools for the sidebar (needs the three patches above):
+  - Toggle between project folders and status groups (Needs you, Failed, Working, Waiting, Done, Idle).
+  - Sort menu: recent activity, newest first, oldest first.
+  - `]a` / `[a` opens the next / previous thread that needs you, failed, or finished unread.
+  - Thread counts in the statusline; clicking one opens the next thread in that status.
 - `sync-frontend.sh` — One-command sync for the Neovim custom frontend on another machine.
 - `sync-profiles-frontend.sh` — Builds/rebuilds the combined [Sidebar Profiles](https://github.com/1bye/t3code/tree/profiles) + Neovim custom web frontend into `~/T3CodeFrontends/t3code-profiles/apps/web/dist` for the installed T3 Code version.
 
@@ -23,7 +29,9 @@ Then reload T3 Code (`Cmd+R`) or restart the desktop app.
 ## Rebuild Sidebar Profiles frontend
 
 ```bash
-bash ~/code/dotfiles/t3code/sync-profiles-frontend.sh
+bash ~/code/dotfiles/t3code/sync-profiles-frontend.sh 0.1.18-nightly.20261219.6491
 ```
+
+The patches are made for that version. Without an argument the script targets the installed T3 Code version, which needs a rebase first: `frontend.patch` no longer applies to `0.1.18-nightly.20261223.6670`.
 
 Then open **T3 Code → View → Use Custom Frontend…**, select `~/T3CodeFrontends/t3code-profiles/apps/web/dist`, and click **Trust and Use**.

@@ -58,15 +58,11 @@ if ! git -C "$PROFILES_REPO" cherry-pick "$PROFILES_SHA"; then
   exit 1
 fi
 
-if [[ -f "$SCRIPT_DIR/profiles-animation.patch" ]]; then
-  echo "[t3code-profiles] Applying profiles-animation.patch..."
-  git -C "$PROFILES_REPO" apply "$SCRIPT_DIR/profiles-animation.patch"
-fi
-
-if [[ -f "$SCRIPT_DIR/frontend.patch" ]]; then
-  echo "[t3code-profiles] Applying Neovim frontend.patch..."
-  git -C "$PROFILES_REPO" apply "$SCRIPT_DIR/frontend.patch"
-fi
+# In order: each patch builds on the ones before it.
+for patch in profiles-animation frontend profiles-icons sidebar-status; do
+  echo "[t3code-profiles] Applying $patch.patch..."
+  git -C "$PROFILES_REPO" apply "$SCRIPT_DIR/$patch.patch"
+done
 
 echo "[t3code-profiles] Installing dependencies..."
 if command -v vp >/dev/null 2>&1; then

@@ -1,0 +1,481 @@
+diff --git a/apps/web/src/components/sidebar/SidebarProfileBar.tsx b/apps/web/src/components/sidebar/SidebarProfileBar.tsx
+index 5bf51dde90..8ade15bd01 100644
+--- a/apps/web/src/components/sidebar/SidebarProfileBar.tsx
++++ b/apps/web/src/components/sidebar/SidebarProfileBar.tsx
+@@ -2,13 +2,15 @@ import { groupIconFallbacks } from "@t3tools/client-runtime/state/project-groupi
+ import { effectiveSnoozed } from "@t3tools/client-runtime/state/thread-settled";
+ import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
+ import { msg, useGT, useMessages } from "gt-react";
+-import { CheckIcon, LayersIcon, PlusIcon, Trash2Icon } from "lucide-react";
+-import { type ReactNode, useEffect, useRef, useState } from "react";
++import { CheckIcon, LayersIcon, PlusIcon, SearchIcon, Trash2Icon, XIcon } from "lucide-react";
++import { createElement, type ReactNode, useEffect, useRef, useState } from "react";
+ import { createPortal } from "react-dom";
+ 
+ import { useStableCallback } from "~/hooks/useStableCallback";
++import { lucideIconByName } from "~/lib/lucideIconByName";
+ import { cn, isMacPlatform } from "~/lib/utils";
+ import { PROJECT_ICON_COLORS, projectIconColorClassName } from "~/projectIconColors";
++import { filterProjectIconNames, PROJECT_ICON_CATEGORIES } from "~/projectIconOptions";
+ import { type SidebarProfile, useSidebarProfilesStore } from "~/sidebarProfilesStore";
+ import type { SidebarProjectSnapshot } from "~/sidebarProjectGrouping";
+ import { ProjectFavicon } from "../ProjectFavicon";
+@@ -20,11 +22,50 @@ import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+ 
+ const profileInitialSegmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+ 
++const PROFILE_ICON_TEMPLATES = [
++  "briefcase",
++  "flask-conical",
++  "rocket",
++  "code-2",
++  "terminal",
++  "home",
++  "sparkles",
++  "globe",
++  "folder-code",
++  "book-open",
++  "gamepad-2",
++  "bot",
++  "star",
++] as const;
++
++const PROFILE_ICON_OPTIONS: readonly string[] = Array.from(
++  new Set([
++    ...PROFILE_ICON_TEMPLATES,
++    ...PROJECT_ICON_CATEGORIES.flatMap((category) => category.icons),
++  ]),
++);
++
+ function profileInitial(name: string) {
+   const first = profileInitialSegmenter.segment(name.trim()).containing(0);
+   return first ? first.segment.toLocaleUpperCase() : "?";
+ }
+ 
++function ProfileGlyph({
++  profile,
++  iconClassName = "size-3.5",
++}: {
++  readonly profile: Pick<SidebarProfile, "name" | "icon">;
++  readonly iconClassName?: string;
++}) {
++  const IconComponent = profile.icon ? lucideIconByName(profile.icon) : undefined;
++  if (IconComponent) {
++    return createElement(IconComponent, { className: iconClassName, "aria-hidden": true });
++  }
++  return (
++    <span className="text-2xs leading-none font-semibold">{profileInitial(profile.name)}</span>
++  );
++}
++
+ // Horizontal travel that switches profile, and vertical travel that marks the gesture as a scroll.
+ const SWIPE_SWITCH_DISTANCE = 60;
+ const SWIPE_SCROLL_LOCK_DISTANCE = 30;
+@@ -372,9 +413,7 @@ export function SidebarProfileBar({
+           onClick={() => switchTo(profile)}
+           onEdit={(anchor) => openEditor(profile.id, anchor)}
+         >
+-          <span className="text-2xs leading-none font-semibold">
+-            {profileInitial(profile.name)}
+-          </span>
++          <ProfileGlyph profile={profile} />
+         </ProfileChip>
+       ))}
+       <ProfileChip
+@@ -438,9 +477,7 @@ function ProfileSwitchHud({ hud }: { readonly hud: ProfileHud }) {
+           style={{ backgroundColor: "color-mix(in srgb, currentColor 18%, transparent)" }}
+         >
+           {hud.profile ? (
+-            <span className="text-2xs leading-none font-semibold">
+-              {profileInitial(hud.profile.name)}
+-            </span>
++            <ProfileGlyph profile={hud.profile} />
+           ) : (
+             <LayersIcon className="size-3.5" />
+           )}
+@@ -536,6 +573,23 @@ function ProfileEditor(props: {
+   const deleteProfile = useSidebarProfilesStore((store) => store.deleteProfile);
+   const { profile } = props;
+   const [name, setName] = useState(profile.name);
++  const [appearanceOpen, setAppearanceOpen] = useState(false);
++  const [iconQuery, setIconQuery] = useState("");
++  const [projectQuery, setProjectQuery] = useState("");
++
++  const trimmedIconQuery = iconQuery.trim();
++  const matchingIcons = trimmedIconQuery
++    ? filterProjectIconNames(trimmedIconQuery).slice(0, 120)
++    : [];
++
++  const normalizedProjectQuery = projectQuery.trim().toLowerCase();
++  const filteredScopeGroups = normalizedProjectQuery
++    ? props.scopeGroups.filter(
++        (project) =>
++          project.displayName.toLowerCase().includes(normalizedProjectQuery) ||
++          project.projectKey.toLowerCase().includes(normalizedProjectQuery),
++      )
++    : props.scopeGroups;
+ 
+   const commitName = () => {
+     const trimmed = name.trim();
+@@ -553,68 +607,242 @@ function ProfileEditor(props: {
+ 
+   return (
+     <div className="flex flex-col gap-3">
+-      <Input
+-        size="compact"
+-        aria-label={gt`Profile name`}
+-        value={name}
+-        autoFocus
+-        onChange={(event) => setName(event.currentTarget.value)}
+-        onBlur={commitName}
+-        onKeyDown={(event) => {
+-          if (event.key === "Enter") {
+-            commitName();
+-            props.onDone();
+-          }
+-        }}
+-      />
+-      <div className="flex flex-wrap gap-1.5" role="radiogroup" aria-label={gt`Profile color`}>
+-        {PROJECT_ICON_COLORS.map((entry) => (
+-          <button
+-            key={entry.value}
+-            type="button"
+-            role="radio"
+-            aria-checked={profile.color === entry.value}
+-            aria-label={messages(entry.label)}
+-            onClick={() => updateProfile(profile.id, { color: entry.value })}
+-            className={cn(
+-              "grid size-4 place-items-center rounded-full text-white outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+-              entry.swatchClassName,
+-            )}
+-          >
+-            {profile.color === entry.value ? (
+-              <CheckIcon className="size-2.5" strokeWidth={4} aria-hidden />
+-            ) : null}
+-          </button>
+-        ))}
++      <div className="flex items-center gap-2">
++        <button
++          type="button"
++          aria-label={gt`Choose profile icon and color`}
++          aria-expanded={appearanceOpen}
++          onClick={() => setAppearanceOpen((open) => !open)}
++          className={cn(
++            "grid size-7 shrink-0 place-items-center rounded-full outline-none transition-[box-shadow,transform] duration-100 hover:scale-105 focus-visible:ring-2 focus-visible:ring-ring",
++            appearanceOpen && "ring-2 ring-inset ring-current",
++            projectIconColorClassName(profile.color),
++          )}
++          style={{ backgroundColor: "color-mix(in srgb, currentColor 18%, transparent)" }}
++        >
++          <ProfileGlyph profile={{ name: name || profile.name, icon: profile.icon ?? null }} />
++        </button>
++        <Input
++          size="compact"
++          aria-label={gt`Profile name`}
++          value={name}
++          autoFocus
++          onChange={(event) => setName(event.currentTarget.value)}
++          onBlur={commitName}
++          onKeyDown={(event) => {
++            if (event.key === "Enter") {
++              commitName();
++              props.onDone();
++            }
++          }}
++          className="min-w-0 flex-1 has-focus-visible:ring-0"
++        />
+       </div>
+-      <div className="flex flex-col gap-1">
+-        <span className="text-xs text-muted-foreground">
+-          {profile.projectKeys.length === 0 ? gt`Projects (none yet)` : gt`Projects`}
+-        </span>
+-        <div className="-mx-1 flex max-h-56 flex-col overflow-y-auto">
+-          {props.scopeGroups.map((project) => {
+-            const checked = profile.projectKeys.includes(project.projectKey);
+-            return (
++      {appearanceOpen ? (
++        <div className="flex flex-col gap-2.5 rounded-md border border-border/70 bg-muted/35 p-2">
++          <div className="flex flex-wrap gap-1.5" role="radiogroup" aria-label={gt`Profile color`}>
++            {PROJECT_ICON_COLORS.map((entry) => (
+               <button
+-                key={project.projectKey}
++                key={entry.value}
+                 type="button"
+-                role="checkbox"
+-                aria-checked={checked}
+-                onClick={() => toggleProject(project.projectKey)}
+-                className="flex min-h-7 items-center gap-2 rounded-md px-1 text-left text-sm outline-none hover:bg-accent focus-visible:bg-accent"
++                role="radio"
++                aria-checked={profile.color === entry.value}
++                aria-label={messages(entry.label)}
++                onClick={() => updateProfile(profile.id, { color: entry.value })}
++                className={cn(
++                  "grid size-4 place-items-center rounded-full text-white outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
++                  entry.swatchClassName,
++                )}
+               >
+-                <ProjectFavicon
+-                  project={project}
+-                  fallbackProjects={groupIconFallbacks(project.memberProjects, project)}
+-                  className="size-4 shrink-0"
+-                />
+-                <span className="min-w-0 flex-1 truncate">{project.displayName}</span>
+-                <CheckIcon
+-                  className={cn("size-3.5 shrink-0", checked ? "opacity-100" : "opacity-0")}
+-                />
++                {profile.color === entry.value ? (
++                  <CheckIcon className="size-2.5" strokeWidth={4} aria-hidden />
++                ) : null}
+               </button>
+-            );
+-          })}
++            ))}
++          </div>
++          <div className="relative flex items-center">
++            <SearchIcon
++              aria-hidden
++              className="pointer-events-none absolute left-2.5 z-10 size-3.5 text-muted-foreground"
++            />
++            <Input
++              size="compact"
++              aria-label={gt`Search icons`}
++              placeholder={gt`Search icons…`}
++              value={iconQuery}
++              onChange={(event) => setIconQuery(event.currentTarget.value)}
++              onKeyDown={(event) => {
++                if (event.key === "Escape" && iconQuery.length > 0) {
++                  event.preventDefault();
++                  event.stopPropagation();
++                  setIconQuery("");
++                }
++              }}
++              className="pl-5.5 pr-6 has-focus-visible:ring-0"
++            />
++            {iconQuery.length > 0 ? (
++              <button
++                type="button"
++                aria-label={gt`Clear icon search`}
++                onClick={() => setIconQuery("")}
++                className="absolute right-1.5 z-10 grid size-5 place-items-center rounded text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
++              >
++                <XIcon className="size-3" />
++              </button>
++            ) : null}
++          </div>
++          {trimmedIconQuery ? (
++            matchingIcons.length === 0 ? (
++              <span className="px-2 py-2 text-center text-xs text-muted-foreground">
++                {gt`No matching icons`}
++              </span>
++            ) : (
++              <div className="grid max-h-36 grid-cols-7 gap-1 overflow-y-auto">
++                {matchingIcons.map((iconName) => {
++                  const IconComponent = lucideIconByName(iconName);
++                  if (!IconComponent) return null;
++                  const selected = profile.icon === iconName;
++                  return (
++                    <button
++                      key={iconName}
++                      type="button"
++                      aria-label={iconName}
++                      aria-pressed={selected}
++                      title={iconName}
++                      onClick={() => updateProfile(profile.id, { icon: iconName })}
++                      className={cn(
++                        "grid size-7 place-items-center rounded-md outline-none transition-colors hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring",
++                        selected
++                          ? cn(
++                              "bg-accent ring-1 ring-inset ring-current",
++                              projectIconColorClassName(profile.color),
++                            )
++                          : "text-muted-foreground hover:text-foreground",
++                      )}
++                    >
++                      {createElement(IconComponent, { className: "size-3.5", "aria-hidden": true })}
++                    </button>
++                  );
++                })}
++              </div>
++            )
++          ) : (
++            <div className="grid max-h-36 grid-cols-7 gap-1 overflow-y-auto">
++              <button
++                type="button"
++                aria-label={gt`Letter initial`}
++                aria-pressed={!profile.icon}
++                title={gt`Letter initial`}
++                onClick={() => updateProfile(profile.id, { icon: null })}
++                className={cn(
++                  "grid size-7 place-items-center rounded-md outline-none transition-colors hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring",
++                  !profile.icon
++                    ? cn(
++                        "bg-accent ring-1 ring-inset ring-current",
++                        projectIconColorClassName(profile.color),
++                      )
++                    : "text-muted-foreground hover:text-foreground",
++                )}
++              >
++                <span className="text-2xs leading-none font-semibold">
++                  {profileInitial(name || profile.name)}
++                </span>
++              </button>
++              {PROFILE_ICON_OPTIONS.map((iconName) => {
++                const IconComponent = lucideIconByName(iconName);
++                if (!IconComponent) return null;
++                const selected = profile.icon === iconName;
++                return (
++                  <button
++                    key={iconName}
++                    type="button"
++                    aria-label={iconName}
++                    aria-pressed={selected}
++                    title={iconName}
++                    onClick={() => updateProfile(profile.id, { icon: iconName })}
++                    className={cn(
++                      "grid size-7 place-items-center rounded-md outline-none transition-colors hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring",
++                      selected
++                        ? cn(
++                            "bg-accent ring-1 ring-inset ring-current",
++                            projectIconColorClassName(profile.color),
++                          )
++                        : "text-muted-foreground hover:text-foreground",
++                    )}
++                  >
++                    {createElement(IconComponent, { className: "size-3.5", "aria-hidden": true })}
++                  </button>
++                );
++              })}
++            </div>
++          )}
++        </div>
++      ) : null}
++      <div className="flex flex-col gap-1.5">
++        <span className="text-xs text-muted-foreground">
++          {profile.projectKeys.length === 0 ? gt`Projects (none yet)` : gt`Projects`}
++        </span>
++        <div className="relative flex items-center">
++          <SearchIcon
++            aria-hidden
++            className="pointer-events-none absolute left-2.5 z-10 size-3.5 text-muted-foreground"
++          />
++          <Input
++            size="compact"
++            aria-label={gt`Search projects`}
++            placeholder={gt`Search projects…`}
++            value={projectQuery}
++            onChange={(event) => setProjectQuery(event.currentTarget.value)}
++            onKeyDown={(event) => {
++              if (event.key === "Escape" && projectQuery.length > 0) {
++                event.preventDefault();
++                event.stopPropagation();
++                setProjectQuery("");
++              }
++            }}
++            className="pl-5.5 pr-6 has-focus-visible:ring-0"
++          />
++          {projectQuery.length > 0 ? (
++            <button
++              type="button"
++              aria-label={gt`Clear project search`}
++              onClick={() => setProjectQuery("")}
++              className="absolute right-1.5 z-10 grid size-5 place-items-center rounded text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
++            >
++              <XIcon className="size-3" />
++            </button>
++          ) : null}
++        </div>
++        <div className="-mx-1 flex max-h-56 flex-col overflow-y-auto">
++          {filteredScopeGroups.length === 0 ? (
++            <span className="px-2 py-3 text-center text-xs text-muted-foreground">
++              {gt`No matching projects`}
++            </span>
++          ) : (
++            filteredScopeGroups.map((project) => {
++              const checked = profile.projectKeys.includes(project.projectKey);
++              return (
++                <button
++                  key={project.projectKey}
++                  type="button"
++                  role="checkbox"
++                  aria-checked={checked}
++                  onClick={() => toggleProject(project.projectKey)}
++                  className="flex min-h-7 items-center gap-2 rounded-md px-1 text-left text-sm outline-none hover:bg-accent focus-visible:bg-accent"
++                >
++                  <ProjectFavicon
++                    project={project}
++                    fallbackProjects={groupIconFallbacks(project.memberProjects, project)}
++                    className="size-4 shrink-0"
++                  />
++                  <span className="min-w-0 flex-1 truncate">{project.displayName}</span>
++                  <CheckIcon
++                    className={cn("size-3.5 shrink-0", checked ? "opacity-100" : "opacity-0")}
++                  />
++                </button>
++              );
++            })
++          )}
+         </div>
+       </div>
+       <div className="flex items-center justify-between">
+diff --git a/apps/web/src/sidebarProfilesStore.ts b/apps/web/src/sidebarProfilesStore.ts
+index 5b033324f5..9a5e4cabfe 100644
+--- a/apps/web/src/sidebarProfilesStore.ts
++++ b/apps/web/src/sidebarProfilesStore.ts
+@@ -11,6 +11,7 @@ export interface SidebarProfile {
+   readonly id: string;
+   readonly name: string;
+   readonly color: ProjectIconColor;
++  readonly icon?: string | null;
+   readonly projectKeys: readonly string[];
+ }
+ 
+@@ -23,7 +24,7 @@ interface SidebarProfilesStore extends PersistedProfiles {
+   readonly createProfile: (projectKeys: readonly string[]) => SidebarProfile;
+   readonly updateProfile: (
+     id: string,
+-    patch: Partial<Pick<SidebarProfile, "name" | "color" | "projectKeys">>,
++    patch: Partial<Pick<SidebarProfile, "name" | "color" | "icon" | "projectKeys">>,
+   ) => void;
+   readonly deleteProfile: (id: string) => void;
+   readonly setActiveProfileId: (id: string | null) => void;
+@@ -43,11 +44,16 @@ function readPersisted(): PersistedProfiles {
+     const parsed = JSON.parse(raw) as Partial<PersistedProfiles>;
+     const profiles = (Array.isArray(parsed.profiles) ? parsed.profiles : []).flatMap((entry) => {
+       if (!entry || typeof entry.id !== "string" || typeof entry.name !== "string") return [];
++      const icon =
++        typeof entry.icon === "string" && entry.icon.trim().length > 0
++          ? entry.icon.trim()
++          : undefined;
+       return [
+         {
+           id: entry.id,
+           name: entry.name,
+           color: COLOR_VALUES.has(entry.color) ? entry.color : "gray",
++          ...(icon ? { icon } : {}),
+           projectKeys: Array.isArray(entry.projectKeys)
+             ? entry.projectKeys.filter((key: unknown): key is string => typeof key === "string")
+             : [],
+@@ -103,10 +109,22 @@ export const useSidebarProfilesStore = create<SidebarProfilesStore>((set, get) =
+       let changed = false;
+       const next = profiles.map((profile) => {
+         if (profile.id !== id) return profile;
+-        const updated = { ...profile, ...patch };
++        const merged = { ...profile, ...patch };
++        const normalizedIcon =
++          typeof merged.icon === "string" && merged.icon.trim().length > 0
++            ? merged.icon.trim()
++            : undefined;
++        const updated: SidebarProfile = {
++          id: merged.id,
++          name: merged.name,
++          color: merged.color,
++          ...(normalizedIcon ? { icon: normalizedIcon } : {}),
++          projectKeys: merged.projectKeys,
++        };
+         if (
+           updated.name === profile.name &&
+           updated.color === profile.color &&
++          (updated.icon ?? null) === (profile.icon ?? null) &&
+           sameKeys(updated.projectKeys, profile.projectKeys)
+         ) {
+           return profile;
