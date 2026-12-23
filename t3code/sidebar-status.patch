@@ -1,5 +1,5 @@
 diff --git a/apps/web/src/components/Sidebar.tsx b/apps/web/src/components/Sidebar.tsx
-index bd573ed81c..44466bc237 100644
+index bd573ed81c..ac14c201fb 100644
 --- a/apps/web/src/components/Sidebar.tsx
 +++ b/apps/web/src/components/Sidebar.tsx
 @@ -144,6 +144,7 @@ import { useProjectPin } from "../hooks/useProjectGroupUpdate";
@@ -151,7 +151,7 @@ index bd573ed81c..44466bc237 100644
          return next;
        }),
      renderedSettledThreads,
-@@ -1113,6 +1158,22 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+@@ -1113,10 +1158,25 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
      },
    });
    const boringSidebarEnabled = useClientSettings((settings) => settings.boringSidebarEnabled);
@@ -174,7 +174,11 @@ index bd573ed81c..44466bc237 100644
    const manualProjectOrder = useClientSettings(
      (settings) => settings.sidebarProjectSortOrder === "manual",
    );
-@@ -1362,7 +1423,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+-  const folderRowsMultiline = useClientSettings((settings) => settings.boringSidebarMultilineRows);
+   const groupTintEnabled = useClientSettings((settings) => settings.sidebarThreadGroupTint);
+   const storedRowLayout = useClientSettings((settings) => settings.sidebarRowLayout);
+   const newThreadContext = useHandleNewThread();
+@@ -1362,7 +1422,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
    const stayOnRouteThread = (threadKey: string) =>
      setDepartingThreadKey((current) => (current === threadKey ? null : current));
    const showProjectEnvironments = projectGroupsSpanEnvironments(projectGroups);
@@ -183,7 +187,7 @@ index bd573ed81c..44466bc237 100644
    const scopedProjectGroups = revealWidensScope ? [] : chosenProjectGroups;
    const scopedProjectRefs = scopedProjectGroups.flatMap((project) => project.memberProjectRefs);
    const emptyProfileActive =
-@@ -1511,6 +1572,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+@@ -1511,6 +1571,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
      workingShelfExpanded,
      toggleWorkingShelf,
      projectFolders,
@@ -191,7 +195,7 @@ index bd573ed81c..44466bc237 100644
      toggleProjectFolder,
      toggleProjectFolderShowAll,
      renderedSettledThreads,
-@@ -1545,6 +1607,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+@@ -1545,6 +1606,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
      keepEmptyFolders: (group) =>
        (activeProfile === null && scopedProjectGroups.length > 0) ||
        (group.pinned && !group.archived),
@@ -202,7 +206,7 @@ index bd573ed81c..44466bc237 100644
    });
  
    const setThreadGroups = useSetThreadGroups();
-@@ -1715,6 +1781,21 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+@@ -1715,6 +1780,21 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
      });
    };
  
@@ -224,7 +228,7 @@ index bd573ed81c..44466bc237 100644
    const navigateToDraft = (draftId: DraftId, state?: HistoryState) => {
      clearSelection();
      if (isMobile) {
-@@ -2612,7 +2693,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+@@ -2612,7 +2692,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
      projectFolders
        ?.map(
          (folder) =>
@@ -233,7 +237,7 @@ index bd573ed81c..44466bc237 100644
        )
        .join("\n") ?? "",
      draftIds.join("\n"),
-@@ -3805,6 +3886,17 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+@@ -3805,6 +3885,17 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
            >
              <SidebarThreadHeader
                hasProjects={projects.length > 0 || excludedIds.length > 0}
@@ -251,18 +255,22 @@ index bd573ed81c..44466bc237 100644
                projectScope={
                  <SidebarProjectScopeMenu
                    environments={environments}
-@@ -4125,8 +4217,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+@@ -4125,10 +4216,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                        const outline = outlines.get(threadKey);
                        const rowVariant = outline
                          ? "outline"
 -                        : folderRow
 -                          ? folderRowsMultiline
+-                            ? "folder-multiline"
+-                            : "folder"
 +                        : folderRow && !groupByStatus
-+                          ? folderRowsMultiline && !quietRows
-                             ? "folder-multiline"
-                             : "folder"
++                          ? quietRows
++                            ? "folder"
++                            : "folder-multiline"
                            : isCard
-@@ -4159,6 +4251,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+                             ? "card"
+                             : "slim";
+@@ -4159,6 +4250,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                              groupTintEnabled ? groupIconColor(outline?.group.icon) : undefined
                            }
                            layout={rowLayout}
@@ -270,7 +278,7 @@ index bd573ed81c..44466bc237 100644
                            section={section}
                            navigationParent={
                              outline?.id ??
-@@ -4352,38 +4445,46 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+@@ -4352,38 +4444,46 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                        }
                        if (projectFolders !== null && item.marker === "active-placeholder") {
                          for (const folder of projectFolders) {
@@ -484,10 +492,12 @@ index ed3a4eb730..83877dc1ea 100644
                      <span className="text-xs">
 diff --git a/apps/web/src/components/sidebar/SidebarViewControls.tsx b/apps/web/src/components/sidebar/SidebarViewControls.tsx
 new file mode 100644
-index 0000000000..c57685acda
+index 0000000000..2c5ef21cc1
 --- /dev/null
 +++ b/apps/web/src/components/sidebar/SidebarViewControls.tsx
-@@ -0,0 +1,100 @@
+@@ -0,0 +1,133 @@
++import { matchesKeybindingShortcut } from "@t3tools/shared/keybindingMatching";
++import { parseKeybindingShortcut } from "@t3tools/shared/keybindings";
 +import { useGT } from "gt-react";
 +import {
 +  ActivityIcon,
@@ -499,8 +509,11 @@ index 0000000000..c57685acda
 +  ListTreeIcon,
 +  StretchHorizontalIcon,
 +} from "lucide-react";
++import { useEffect, useEffectEvent } from "react";
 +
++import { formatShortcutLabel } from "~/keybindings";
 +import { cn } from "~/lib/utils";
++import { blockConfirmationShortcut, isInsideKeybindingCapture } from "~/shortcuts/dispatcher";
 +import { CollapsibleSectionHeader } from "../ui/collapsible-section-header";
 +import { Menu, MenuPopup, MenuRadioGroup, MenuRadioItem, MenuTrigger } from "../ui/menu";
 +import { SidebarHeaderIconButton } from "./SidebarThreadHeader";
@@ -512,6 +525,10 @@ index 0000000000..c57685acda
 +  newest: ArrowDownNarrowWideIcon,
 +  oldest: ArrowUpNarrowWideIcon,
 +} as const;
++
++// Fixed here: the server rejects keybindings.json commands it does not know.
++const GROUP_SHORTCUT = parseKeybindingShortcut("mod+alt+g")!;
++const ROWS_SHORTCUT = parseKeybindingShortcut("mod+alt+r")!;
 +
 +export function SidebarViewControls(props: {
 +  readonly groupByStatus: boolean;
@@ -532,13 +549,37 @@ index 0000000000..c57685acda
 +    : props.projectFoldersEnabled
 +      ? { label: gt`Group by project`, icon: <ListTreeIcon /> }
 +      : { label: gt`Show as list`, icon: <ListIcon /> };
++  const quietLabel = props.quiet ? gt`Show detailed rows` : gt`Show quiet rows`;
++  const onKeyDown = useEffectEvent((event: KeyboardEvent) => {
++    if (event.defaultPrevented || event.repeat || isInsideKeybindingCapture(event.target)) return;
++    const toggle = matchesKeybindingShortcut(event, GROUP_SHORTCUT, navigator.platform)
++      ? props.onToggleGroupByStatus
++      : matchesKeybindingShortcut(event, ROWS_SHORTCUT, navigator.platform)
++        ? props.onToggleQuiet
++        : null;
++    if (toggle === null || blockConfirmationShortcut(event)) return;
++    event.preventDefault();
++    event.stopPropagation();
++    toggle();
++  });
++  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to window keydown, before a focused editor can take the key
++  useEffect(() => {
++    const listener = (event: KeyboardEvent) => onKeyDown(event);
++    window.addEventListener("keydown", listener, true);
++    return () => window.removeEventListener("keydown", listener, true);
++  }, []);
 +  return (
 +    <>
-+      <SidebarHeaderIconButton label={nextView.label} onClick={props.onToggleGroupByStatus}>
++      <SidebarHeaderIconButton
++        label={nextView.label}
++        tooltip={`${nextView.label} (${formatShortcutLabel(GROUP_SHORTCUT)})`}
++        onClick={props.onToggleGroupByStatus}
++      >
 +        {nextView.icon}
 +      </SidebarHeaderIconButton>
 +      <SidebarHeaderIconButton
-+        label={props.quiet ? gt`Show detailed rows` : gt`Show quiet rows`}
++        label={quietLabel}
++        tooltip={`${quietLabel} (${formatShortcutLabel(ROWS_SHORTCUT)})`}
 +        onClick={props.onToggleQuiet}
 +      >
 +        {props.quiet ? <StretchHorizontalIcon /> : <AlignJustifyIcon />}
