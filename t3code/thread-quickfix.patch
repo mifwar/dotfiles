@@ -1,0 +1,650 @@
+diff --git a/apps/web/src/components/AppSidebarLayout.tsx b/apps/web/src/components/AppSidebarLayout.tsx
+index 8b72ecfec9..ee8d44d374 100644
+--- a/apps/web/src/components/AppSidebarLayout.tsx
++++ b/apps/web/src/components/AppSidebarLayout.tsx
+@@ -44,6 +44,7 @@ import { BackgroundThreadAnnouncer } from "./BackgroundThreadAnnouncer";
+ import { HistorySwipeNavigation } from "./HistorySwipeNavigation";
+ import { RecentThreadSwitcher } from "./recentThreads/RecentThreadSwitcher";
+ import ThreadSidebar from "./Sidebar";
++import { ThreadQuickfix } from "./ThreadQuickfix";
+ import { SidebarBrandWidthProbe } from "./sidebar/SidebarChrome";
+ import { isAppModalPage } from "./sidebar/mainAppLocation";
+ import type { SidebarRouteReveal } from "./sidebar/routeReveal";
+@@ -515,6 +516,7 @@ export function AppSidebarLayout({
+         {children}
+         <BackgroundThreadAnnouncer />
+         <RecentThreadSwitcher />
++        <ThreadQuickfix />
+         <SidebarControl showSidebar={showSidebar} />
+         {isElectron ? <HistorySwipeNavigation /> : null}
+       </SidebarProvider>
+diff --git a/apps/web/src/components/ThreadQuickfix.tsx b/apps/web/src/components/ThreadQuickfix.tsx
+new file mode 100644
+index 0000000000..b9a9b69eb7
+--- /dev/null
++++ b/apps/web/src/components/ThreadQuickfix.tsx
+@@ -0,0 +1,473 @@
++import { useAtomValue } from "@effect/atom-react";
++import { parseScopedThreadKey } from "@t3tools/client-runtime/environment";
++import {
++  createEnvironmentQueryAtomFamily,
++  isAtomCommandInterrupted,
++} from "@t3tools/client-runtime/state/runtime";
++import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
++import { ORCHESTRATION_V2_WS_METHODS, type RunId, type ThreadId } from "@t3tools/contracts";
++import { request } from "@t3tools/client-runtime/rpc";
++import { useRouter } from "@tanstack/react-router";
++import * as Effect from "effect/Effect";
++import { AsyncResult, Atom } from "effect/reactivity";
++import { useGT } from "gt-react";
++import { type KeyboardEvent, type RefObject, useRef, useState } from "react";
++
++import { connectionAtomRuntime } from "../connection/runtime";
++import { useStableCallback } from "../hooks/useStableCallback";
++import { cn, newMessageId } from "../lib/utils";
++import { readThreadShell, useProject, useQuietThreadShells } from "../state/entities";
++import { threadEnvironment } from "../state/threads";
++import { useOrchestrationCommand } from "../state/use-orchestration-command";
++import { QUICK_REPLIES, setQuickfixOpen, useQuickfixStore } from "../threadQuickfix";
++import { trailingQuestion } from "../threadQuestion";
++import { buildThreadRouteParams } from "../threadRoutes";
++import { useThreadStatusStore } from "../threadStatusJump";
++import { formatRelativeTimeLabel } from "../timestampFormat";
++import { Dialog, DialogPopup } from "./ui/dialog";
++import { Input } from "./ui/input";
++import { Kbd } from "./ui/kbd";
++import { toastManager } from "./ui/toast";
++
++/** A reply waits this long before it goes out, so `u` can take it back. */
++const UNDO_MS = 4000;
++
++type Mode = "list" | "leader" | "reply";
++
++interface OutgoingReply {
++  readonly runId: RunId;
++  readonly title: string;
++  readonly text: string;
++  readonly state: "held" | "sent";
++}
++
++interface QuestionRow {
++  readonly key: string;
++  readonly runId: RunId;
++  readonly thread: EnvironmentThreadShell;
++  readonly question: string;
++}
++
++/**
++ * The question a finished run ended on. Thread shells carry no message text, so the list reads it
++ * when it opens. The run ID is only a cache key: a run's last reply never changes.
++ */
++const threadQuestionAtom = createEnvironmentQueryAtomFamily(connectionAtomRuntime, {
++  label: "web-thread-question",
++  staleTimeMs: Number.POSITIVE_INFINITY,
++  execute: Effect.fn("threadQuickfix.question")(function* (input: {
++    readonly threadId: ThreadId;
++    readonly runId: RunId;
++  }) {
++    const { messages } = yield* request(ORCHESTRATION_V2_WS_METHODS.getThreadProjection, {
++      threadId: input.threadId,
++      acceptPrunedOffWindowMessages: true,
++      fields: ["messages"],
++    });
++    const last = messages.at(-1);
++    return last?.role === "assistant" ? trailingQuestion(last.text) : null;
++  }),
++});
++
++const questionsAtom = Atom.family((targetsJson: string) =>
++  Atom.make((get) =>
++    (JSON.parse(targetsJson) as Array<Parameters<typeof threadQuestionAtom>[0]>).map((target) =>
++      get(threadQuestionAtom(target)),
++    ),
++  ),
++);
++
++/** Threads in the sidebar's current profile that finished by asking something. */
++function useQuestionRows() {
++  const keysByStatus = useThreadStatusStore((store) => store.keysByStatus);
++  const shells = useQuietThreadShells();
++  const shellByRef = new Map(
++    shells.map((shell) => [JSON.stringify([shell.environmentId, shell.id]), shell]),
++  );
++  const candidates = [...(keysByStatus.done ?? []), ...(keysByStatus.idle ?? [])].flatMap((key) => {
++    const ref = parseScopedThreadKey(key);
++    const thread = ref && shellByRef.get(JSON.stringify([ref.environmentId, ref.threadId]));
++    const runId = thread?.latestRun?.runId;
++    return thread && runId ? [{ key, runId, thread }] : [];
++  });
++  const results = useAtomValue(
++    questionsAtom(
++      JSON.stringify(
++        candidates.map(({ thread, runId }) => ({
++          environmentId: thread.environmentId,
++          input: { threadId: thread.id, runId },
++        })),
++      ),
++    ),
++  );
++  const rows: QuestionRow[] = [];
++  let loading = 0;
++  let failed = 0;
++  for (const [index, candidate] of candidates.entries()) {
++    const result = results[index]!;
++    if (AsyncResult.isSuccess(result)) {
++      if (result.value !== null) rows.push({ ...candidate, question: result.value });
++    } else if (AsyncResult.isFailure(result)) failed += 1;
++    else loading += 1;
++  }
++  return { rows, loading, failed };
++}
++
++/** A quickfix list of threads that ended on a question, answered with the leader key. */
++export function ThreadQuickfix() {
++  const gt = useGT();
++  const open = useQuickfixStore((store) => store.open);
++  const [mode, setMode] = useState<Mode>("list");
++  const [replies, setReplies] = useState<ReadonlyMap<string, OutgoingReply>>(new Map());
++  const listRef = useRef<HTMLDivElement>(null);
++  const timers = useRef(new Map<string, ReturnType<typeof setTimeout>>());
++  const startTurn = useOrchestrationCommand(threadEnvironment.startTurn, { reportFailure: false });
++
++  const takeBack = (key: string) => {
++    clearTimeout(timers.current.get(key));
++    timers.current.delete(key);
++    setReplies((current) => {
++      const next = new Map(current);
++      next.delete(key);
++      return next;
++    });
++  };
++
++  const send = useStableCallback(async (key: string) => {
++    const reply = replies.get(key);
++    const ref = parseScopedThreadKey(key);
++    if (!timers.current.has(key) || !reply || !ref) return;
++    clearTimeout(timers.current.get(key));
++    timers.current.delete(key);
++    const thread = readThreadShell(ref);
++    if (!thread || thread.latestRun?.runId !== reply.runId) {
++      takeBack(key);
++      toastManager.add({
++        type: "warning",
++        title: gt`Not sent: “${{ title: reply.title }}” moved on`,
++        description: gt`Your reply was “${{ text: reply.text }}”.`,
++      });
++      return;
++    }
++    setReplies((current) => new Map(current).set(key, { ...reply, state: "sent" }));
++    const result = await startTurn({
++      environmentId: ref.environmentId,
++      input: {
++        threadId: ref.threadId,
++        message: { messageId: newMessageId(), role: "user", text: reply.text, attachments: [] },
++        runtimeMode: thread.runtimeMode,
++        interactionMode: thread.interactionMode,
++      },
++    });
++    if (result._tag === "Success" || isAtomCommandInterrupted(result)) return;
++    takeBack(key);
++    toastManager.add({
++      type: "error",
++      title: gt`Could not send to “${{ title: reply.title }}”`,
++      description: gt`Your reply was “${{ text: reply.text }}”.`,
++    });
++  });
++
++  const hold = (row: QuestionRow, text: string) => {
++    setReplies((current) => {
++      const next = new Map(current);
++      next.delete(row.key);
++      return next.set(row.key, { runId: row.runId, title: row.thread.title, text, state: "held" });
++    });
++    timers.current.set(
++      row.key,
++      setTimeout(() => void send(row.key), UNDO_MS),
++    );
++  };
++
++  const close = () => {
++    for (const key of timers.current.keys()) void send(key);
++    setMode("list");
++    setQuickfixOpen(false);
++  };
++
++  return (
++    <Dialog
++      open={open}
++      onOpenChange={(nextOpen, details) => {
++        if (nextOpen) return;
++        if (details.reason === "escape-key" && mode !== "list") {
++          setMode("list");
++          listRef.current?.focus();
++        } else close();
++      }}
++    >
++      <DialogPopup
++        aria-label={gt`Threads waiting for your answer`}
++        className="max-w-3xl"
++        showCloseButton={false}
++      >
++        <QuickfixList
++          listRef={listRef}
++          mode={mode}
++          setMode={setMode}
++          replies={replies}
++          onReply={hold}
++          onUndo={() => {
++            const last = [...replies].findLast(([, reply]) => reply.state === "held");
++            if (last) takeBack(last[0]);
++          }}
++          onClose={close}
++        />
++      </DialogPopup>
++    </Dialog>
++  );
++}
++
++function QuickfixList(props: {
++  listRef: RefObject<HTMLDivElement | null>;
++  mode: Mode;
++  setMode: (mode: Mode) => void;
++  replies: ReadonlyMap<string, OutgoingReply>;
++  onReply: (row: QuestionRow, text: string) => void;
++  onUndo: () => void;
++  onClose: () => void;
++}) {
++  const { listRef, mode, setMode, replies } = props;
++  const gt = useGT();
++  const router = useRouter();
++  const [selectedKey, setSelectedKey] = useState<string | null>(null);
++  const [draft, setDraft] = useState("");
++  const { rows: allRows, loading, failed } = useQuestionRows();
++  const replyTo = (row: QuestionRow) => {
++    const reply = replies.get(row.key);
++    return reply?.runId === row.runId ? reply : undefined;
++  };
++  const rows = allRows.filter((row) => replyTo(row)?.state !== "sent");
++  const index = Math.max(
++    0,
++    rows.findIndex((row) => row.key === selectedKey),
++  );
++  const selected = rows[index];
++  const canReply = selected !== undefined && replyTo(selected) === undefined;
++
++  const select = (next: number) =>
++    setSelectedKey(rows[Math.max(0, Math.min(next, rows.length - 1))]?.key ?? null);
++  const backToList = () => {
++    setMode("list");
++    listRef.current?.focus();
++  };
++  // The list can change under an open prompt, so a reply goes only to the row it was started on.
++  const startReply = (nextMode: "leader" | "reply") => {
++    if (!selected || !canReply) return;
++    setSelectedKey(selected.key);
++    setDraft("");
++    setMode(nextMode);
++  };
++  const reply = (text: string) => {
++    if (!selected || !canReply || selected.key !== selectedKey) {
++      backToList();
++      return;
++    }
++    props.onReply(selected, text);
++    const open = (row: QuestionRow) => replyTo(row) === undefined && row.key !== selected.key;
++    const next = rows.slice(index + 1).find(open) ?? rows.find(open);
++    if (next) setSelectedKey(next.key);
++    backToList();
++  };
++  const openThread = (row: QuestionRow) => {
++    props.onClose();
++    void router.navigate({
++      to: "/$environmentId/$threadId",
++      params: buildThreadRouteParams({
++        environmentId: row.thread.environmentId,
++        threadId: row.thread.id,
++      }),
++    });
++  };
++
++  const onKeyDown = (event: KeyboardEvent) => {
++    if (event.metaKey || event.ctrlKey || event.altKey || event.key === "Escape") return;
++    if (event.key === "Tab" || event.key === "Shift") return;
++    event.preventDefault();
++    if (mode === "leader") {
++      if (event.repeat) return;
++      const text = QUICK_REPLIES[event.key];
++      if (text) reply(text);
++      else if (event.key === "i") setMode("reply");
++      else setMode("list");
++      return;
++    }
++    switch (event.key) {
++      case "j":
++      case "ArrowDown":
++        select(index + 1);
++        break;
++      case "k":
++      case "ArrowUp":
++        select(index - 1);
++        break;
++      case "g":
++        select(0);
++        break;
++      case "G":
++        select(rows.length - 1);
++        break;
++      case " ":
++        if (!event.repeat) startReply("leader");
++        break;
++      case "i":
++        startReply("reply");
++        break;
++      case "u":
++        props.onUndo();
++        break;
++      case "Enter":
++        if (selected) openThread(selected);
++        break;
++      case "q":
++        props.onClose();
++        break;
++    }
++  };
++
++  return (
++    <>
++      <div className="flex items-baseline justify-between gap-4 border-b px-4 py-2.5 text-xs">
++        <h2 className="font-semibold text-sm">{gt`Waiting for your answer`}</h2>
++        <span className="text-muted-foreground tabular-nums">
++          {loading > 0
++            ? gt`reading ${{ count: loading }} more…`
++            : `${rows.length === 0 ? 0 : index + 1}/${rows.length}`}
++          {failed > 0 ? gt` · ${{ count: failed }} couldn’t be read` : ""}
++        </span>
++      </div>
++      <div
++        ref={listRef}
++        autoFocus
++        role="listbox"
++        aria-label={gt`Threads waiting for your answer`}
++        aria-activedescendant={selected ? `quickfix-${selected.key}` : undefined}
++        tabIndex={0}
++        onKeyDown={onKeyDown}
++        className="max-h-[55vh] min-h-24 overflow-y-auto outline-none"
++      >
++        {rows.map((row) => (
++          <QuickfixRow
++            key={row.key}
++            row={row}
++            reply={replyTo(row)}
++            selected={row === selected}
++            onSelect={() => setSelectedKey(row.key)}
++            onOpen={() => openThread(row)}
++          />
++        ))}
++        {rows.length === 0 && loading === 0 ? (
++          <p className="px-4 py-9 text-center text-muted-foreground text-sm">
++            {gt`No thread is waiting for an answer.`}
++          </p>
++        ) : null}
++      </div>
++      <div className="flex min-h-11 flex-wrap items-center gap-x-4 gap-y-1.5 border-t px-4 py-2 text-muted-foreground text-xs">
++        {mode === "reply" ? (
++          <Input
++            autoFocus
++            size="sm"
++            aria-label={gt`Reply to ${{ title: selected?.thread.title ?? "" }}`}
++            placeholder={gt`Reply, then Enter`}
++            value={draft}
++            onChange={(event) => setDraft(event.target.value)}
++            onKeyDown={(event) => {
++              if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
++              event.preventDefault();
++              if (draft.trim().length === 0) return;
++              reply(draft.trim());
++              setDraft("");
++            }}
++          />
++        ) : mode === "leader" ? (
++          <>
++            {Object.entries(QUICK_REPLIES).map(([key, text]) => (
++              <Hint key={key} keys={key} label={text} strong onClick={() => reply(text)} />
++            ))}
++            <Hint keys="i" label={gt`type…`} strong onClick={() => setMode("reply")} />
++          </>
++        ) : (
++          <>
++            <Hint keys="j k" label={gt`move`} />
++            <Hint keys="Space" label={gt`reply`} />
++            <Hint keys="i" label={gt`type`} />
++            <Hint keys="u" label={gt`undo`} />
++            <Hint keys="Enter" label={gt`open`} />
++            <Hint keys="q" label={gt`close`} />
++          </>
++        )}
++      </div>
++    </>
++  );
++}
++
++function Hint(props: { keys: string; label: string; strong?: boolean; onClick?: () => void }) {
++  const content = (
++    <>
++      <Kbd>{props.keys}</Kbd>
++      <span className={props.strong ? "text-foreground" : undefined}>{props.label}</span>
++    </>
++  );
++  return props.onClick ? (
++    <button
++      type="button"
++      tabIndex={-1}
++      onMouseDown={(event) => event.preventDefault()}
++      onClick={props.onClick}
++      className="flex cursor-pointer items-center gap-1.5 hover:opacity-80"
++    >
++      {content}
++    </button>
++  ) : (
++    <span className="flex items-center gap-1.5">{content}</span>
++  );
++}
++
++function QuickfixRow(props: {
++  row: QuestionRow;
++  reply: OutgoingReply | undefined;
++  selected: boolean;
++  onSelect: () => void;
++  onOpen: () => void;
++}) {
++  const { thread, question } = props.row;
++  const gt = useGT();
++  const project = useProject({ environmentId: thread.environmentId, projectId: thread.projectId });
++  const finishedAt = thread.latestRun?.completedAt;
++  // Selection moves by key, so the row brings itself into view as it becomes selected.
++  const revealRef = (node: HTMLDivElement | null) => {
++    if (props.selected) node?.scrollIntoView({ block: "nearest" });
++  };
++  return (
++    <div
++      ref={revealRef}
++      id={`quickfix-${props.row.key}`}
++      role="option"
++      aria-selected={props.selected}
++      onMouseDown={(event) => event.preventDefault()}
++      onClick={props.onSelect}
++      onDoubleClick={props.onOpen}
++      className={cn(
++        "cursor-default border-l-2 px-4 py-2 text-sm",
++        props.selected ? "border-primary bg-foreground/[0.07]" : "border-transparent",
++        props.reply && "opacity-60",
++      )}
++    >
++      <div className="flex items-baseline gap-3 text-muted-foreground text-xs">
++        <span className="min-w-0 truncate">{thread.title}</span>
++        <span className="ml-auto shrink-0">
++          {project?.title}
++          {finishedAt ? ` · ${formatRelativeTimeLabel(finishedAt)}` : ""}
++        </span>
++      </div>
++      <div className="wrap-anywhere mt-0.5 line-clamp-2">
++        {props.reply ? (
++          <span className="text-success-foreground">{gt`→ ${{ text: props.reply.text }} (u to undo)`}</span>
++        ) : (
++          question
++        )}
++      </div>
++    </div>
++  );
++}
+diff --git a/apps/web/src/components/chat/VimStatusLine.tsx b/apps/web/src/components/chat/VimStatusLine.tsx
+index 3079b3ec60..f0dcce2d74 100644
+--- a/apps/web/src/components/chat/VimStatusLine.tsx
++++ b/apps/web/src/components/chat/VimStatusLine.tsx
+@@ -1,7 +1,9 @@
+-import { GitBranchIcon } from "lucide-react";
++import { useGT } from "gt-react";
++import { GitBranchIcon, ListChecksIcon } from "lucide-react";
+ 
+ import { toggleVimEnabled, useVimEnabled, useVimMode } from "~/composer-vim";
+ import { cn } from "~/lib/utils";
++import { setQuickfixOpen } from "~/threadQuickfix";
+ import { jumpToThreadByStatus, useThreadStatusStore } from "~/threadStatusJump";
+ import type { SessionPhase } from "~/types";
+ import { useStatusGroupPresentation } from "../sidebar/ThreadStatusGroup";
+@@ -58,6 +60,7 @@ export function VimStatusLine(props: {
+   runtimeMode: string;
+   phase: SessionPhase;
+ }) {
++  const gt = useGT();
+   const vimEnabled = useVimEnabled();
+   const mode = useVimMode();
+   return (
+@@ -92,6 +95,21 @@ export function VimStatusLine(props: {
+         </span>
+       ) : null}
+       <span className="flex-1" />
++      <SharedTooltipTrigger
++        label={gt`Threads waiting for your answer (Space q)`}
++        render={
++          <button
++            type="button"
++            data-vim-statusline-section
++            aria-label={gt`Threads waiting for your answer`}
++            onMouseDown={(event) => event.preventDefault()}
++            onClick={() => setQuickfixOpen(true)}
++            className="flex shrink-0 cursor-pointer items-center px-2 hover:opacity-80"
++          />
++        }
++      >
++        <ListChecksIcon className="size-3" />
++      </SharedTooltipTrigger>
+       <ThreadStatusCounts />
+       <span data-vim-statusline-section className="min-w-0 truncate px-2">
+         {props.model}
+diff --git a/apps/web/src/composer-vim.ts b/apps/web/src/composer-vim.ts
+index 63ce1c1121..ab901cddce 100644
+--- a/apps/web/src/composer-vim.ts
++++ b/apps/web/src/composer-vim.ts
+@@ -5,6 +5,7 @@ import { Plugin, PluginKey, TextSelection, type Transaction } from "@tiptap/pm/s
+ import { Decoration, DecorationSet, type EditorView } from "@tiptap/pm/view";
+ import { useSyncExternalStore } from "react";
+ 
++import { setQuickfixOpen } from "./threadQuickfix";
+ import { jumpToThreadByStatus } from "./threadStatusJump";
+ 
+ // Vim-style modal editing for the composer. Insert mode is the default, so typing works as
+@@ -705,6 +706,7 @@ function handleNormalKey(view: EditorView, editor: Editor, event: KeyboardEvent)
+       state.blackHole = true;
+       return true;
+     }
++    if (key === "q") setQuickfixOpen(true);
+     resetPending(state);
+     return true;
+   }
+diff --git a/apps/web/src/threadQuestion.test.ts b/apps/web/src/threadQuestion.test.ts
+new file mode 100644
+index 0000000000..148480c856
+--- /dev/null
++++ b/apps/web/src/threadQuestion.test.ts
+@@ -0,0 +1,19 @@
++import { expect, it } from "vite-plus/test";
++
++import { trailingQuestion } from "./threadQuestion";
++
++it("finds the question a reply ends on, as plain text", () => {
++  expect(trailingQuestion("Done.\n\nTests pass. Want me to **open the PR**?")).toBe(
++    "Want me to open the PR?",
++  );
++  expect(trailingQuestion("Should I ship [#64](https://x.test/a?b=1)?\n\nIt is ready.")).toBe(
++    "Should I ship #64?",
++  );
++});
++
++it("ignores questions that are not asked of the reader", () => {
++  expect(trailingQuestion("Why did it fail?\n\nA stale cache.\n\nI cleared it.")).toBeNull();
++  expect(trailingQuestion("Send them this:\n\n> Is it live yet?")).toBeNull();
++  expect(trailingQuestion("Run it:\n\n```sh\ncurl 'x?'\necho ok?\n```")).toBeNull();
++  expect(trailingQuestion("| Item | Safe? |\n| --- | --- |")).toBeNull();
++});
+diff --git a/apps/web/src/threadQuestion.ts b/apps/web/src/threadQuestion.ts
+new file mode 100644
+index 0000000000..336297076f
+--- /dev/null
++++ b/apps/web/src/threadQuestion.ts
+@@ -0,0 +1,32 @@
++// Questions earlier in a reply are usually ones the agent went on to answer itself.
++const TRAILING_PARAGRAPHS = 2;
++const SENTENCE_END = /(?<=[.!?。！？])["'”’)\]*_]*\s+/u;
++// A closing quote after the mark means the question was drafted for someone else.
++const QUESTION_END = /[^\s?？][?？][)\]*_]*$/u;
++
++/** The last question near the end of an agent's reply, as plain text. Null when it asks none. */
++export function trailingQuestion(reply: string): string | null {
++  const paragraphs = reply
++    .replace(/^(```|~~~)[\s\S]*?^\1[^\S\n]*$/gmu, "")
++    .replace(/^[^\S\n]*[>|].*$/gmu, "")
++    .split(/\n\s*\n/u)
++    .map((paragraph) => paragraph.trim())
++    .filter((paragraph) => paragraph.length > 0)
++    .slice(-TRAILING_PARAGRAPHS);
++  for (const paragraph of paragraphs.toReversed()) {
++    const question = paragraph
++      .split("\n")
++      .flatMap((line) => line.split(SENTENCE_END))
++      .findLast((sentence) => QUESTION_END.test(sentence.trim()));
++    if (question !== undefined) return plainText(question);
++  }
++  return null;
++}
++
++function plainText(markdown: string): string {
++  return markdown
++    .replace(/!?\[([^\]]*)\]\([^)]*\)/gu, "$1")
++    .replace(/^\s*(?:[-*+>]|#+|\d+[.)])\s+/u, "")
++    .replace(/\*\*|__|`/gu, "")
++    .trim();
++}
+diff --git a/apps/web/src/threadQuickfix.ts b/apps/web/src/threadQuickfix.ts
+new file mode 100644
+index 0000000000..efbc3e4fdd
+--- /dev/null
++++ b/apps/web/src/threadQuickfix.ts
+@@ -0,0 +1,17 @@
++import { create } from "zustand";
++
++export const useQuickfixStore = create<{ readonly open: boolean }>(() => ({ open: false }));
++
++export function setQuickfixOpen(open: boolean): void {
++  useQuickfixStore.setState({ open });
++}
++
++/** What a leader key sends from the list: the short replies typed most often. */
++export const QUICK_REPLIES: Readonly<Record<string, string>> = {
++  g: "go on",
++  s: "ship it",
++  r: "code updated",
++  m: "merged, clean up",
++  l: "run it locally",
++  t: "tldr",
++};

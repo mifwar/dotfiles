@@ -17,6 +17,10 @@ Custom Neovim themes, keybindings, and web frontend patch for T3 Code:
   - Each profile remembers its own view, sort, row style and collapsed groups.
   - `]a` / `[a` opens the next / previous thread that needs you, failed, or finished unread.
   - Thread counts in the statusline; clicking one opens the next thread in that status.
+- `thread-quickfix.patch` — List of finished threads that ended on a question (needs the four patches above):
+  - Open with `<Space>q` in Normal mode or the checklist icon in the statusline.
+  - `<Space>` then `g`/`s`/`r`/`m`/`l`/`t` sends a canned reply, `i` types one, `u` takes it back within 4 seconds, `Enter` opens the thread.
+  - Closing the list sends any replies still waiting.
 - `sync-frontend.sh` — One-command sync for the Neovim custom frontend on another machine.
 - `sync-profiles-frontend.sh` — Builds/rebuilds the combined [Sidebar Profiles](https://github.com/1bye/t3code/tree/profiles) + Neovim custom web frontend into `~/T3CodeFrontends/t3code-profiles/apps/web/dist` for the installed T3 Code version.
 

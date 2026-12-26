@@ -59,7 +59,7 @@ if ! git -C "$PROFILES_REPO" cherry-pick "$PROFILES_SHA"; then
 fi
 
 # In order: each patch builds on the ones before it.
-for patch in profiles-animation frontend profiles-icons sidebar-status; do
+for patch in profiles-animation frontend profiles-icons sidebar-status thread-quickfix; do
   echo "[t3code-profiles] Applying $patch.patch..."
   git -C "$PROFILES_REPO" apply "$SCRIPT_DIR/$patch.patch"
 done
