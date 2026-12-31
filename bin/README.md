@@ -32,8 +32,9 @@ The standard `pass -c <entry>` writes the password to the system pasteboard
 via `pbcopy`. Any clipboard manager hooked into `NSPasteboard` change
 notifications (Raycast, Maccy, Flycut, …) will record it.
 
-`passc` decrypts with `pass show`, then copies only the first password line
-without a trailing newline through `tc` (a tiny Swift binary in this
+`passc` decrypts with `pass show`, then copies only the password line (the
+first line after any leading `# Key: value` lines, as in pash) without a
+trailing newline through `tc` (a tiny Swift binary in this
 directory). `tc` marks the pasteboard with `org.nspasteboard.TransientType`,
 which well-behaved clipboard managers honor by skipping the entry.
 
