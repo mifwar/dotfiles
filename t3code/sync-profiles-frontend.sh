@@ -3,13 +3,12 @@ set -euo pipefail
 
 # Builds (or rebuilds) the "Sidebar Profiles" custom web frontend for the
 # currently installed T3 Code version on macOS.
-# Source: https://github.com/1bye/t3code (branch: profiles)
+# custom-frontend.patch holds all changes, including Sidebar Profiles from
+# https://github.com/1bye/t3code (branch: profiles).
 # Usage: bash ~/code/dotfiles/t3code/sync-profiles-frontend.sh [version]
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 UPSTREAM_URL="https://github.com/pingdotgg/t3code.git"
-PROFILES_URL="https://github.com/1bye/t3code.git"
-PROFILES_BRANCH="profiles"
 PROFILES_REPO="${T3_PROFILES_REPO:-$HOME/T3CodeFrontends/t3code-profiles}"
 
 detect_t3_version() {
@@ -42,27 +41,19 @@ if [[ ! -d "$PROFILES_REPO/.git" ]]; then
   git clone --filter=blob:none "$UPSTREAM_URL" "$PROFILES_REPO"
 fi
 
+# The reset below would wipe uncommitted work.
+if [[ -n "$(git -C "$PROFILES_REPO" status --porcelain)" ]]; then
+  echo "[t3code-profiles] ERROR: $PROFILES_REPO has uncommitted changes. Commit them, or build elsewhere with T3_PROFILES_REPO=<folder>." >&2
+  exit 1
+fi
+
 git -C "$PROFILES_REPO" fetch origin tag "$TAG" --no-tags
 git -C "$PROFILES_REPO" checkout -B "profiles-$TAG" "$TAG"
 git -C "$PROFILES_REPO" reset --hard "$TAG"
 
-echo "[t3code-profiles] Fetching $PROFILES_URL ($PROFILES_BRANCH)..."
-git -C "$PROFILES_REPO" fetch "$PROFILES_URL" "$PROFILES_BRANCH"
-PROFILES_SHA="$(git -C "$PROFILES_REPO" rev-parse FETCH_HEAD)"
-
-echo "[t3code-profiles] Cherry-picking $PROFILES_SHA..."
-if ! git -C "$PROFILES_REPO" cherry-pick "$PROFILES_SHA"; then
-  echo "[t3code-profiles] Merge conflict while cherry-picking $PROFILES_SHA." >&2
-  echo "[t3code-profiles] Resolve conflicts in $PROFILES_REPO, run 'git cherry-pick --continue', then:" >&2
-  echo "  cd \"$PROFILES_REPO\" && vp i && (cd apps/web && vp build)" >&2
-  exit 1
-fi
-
-# In order: each patch builds on the ones before it.
-for patch in profiles-animation frontend profiles-icons sidebar-status thread-quickfix; do
-  echo "[t3code-profiles] Applying $patch.patch..."
-  git -C "$PROFILES_REPO" apply "$SCRIPT_DIR/$patch.patch"
-done
+echo "[t3code-profiles] Applying custom-frontend.patch..."
+git -C "$PROFILES_REPO" apply --index "$SCRIPT_DIR/custom-frontend.patch"
+git -C "$PROFILES_REPO" commit --quiet --no-verify -m "Apply custom-frontend.patch"
 
 echo "[t3code-profiles] Installing dependencies..."
 if command -v vp >/dev/null 2>&1; then
